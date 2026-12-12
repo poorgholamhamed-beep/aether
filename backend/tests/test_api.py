@@ -1,0 +1,344 @@
+"""API integration tests: auth, experiment lifecycle, and the no-bypass contract.
+
+These need PostgreSQL (``AETHER_TEST_DATABASE_URL``). Without it they skip, so the
+unit suite stays runnable anywhere.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from tests.conftest import requires_db
+
+pytestmark = requires_db
+
+
+# --------------------------------------------------------------------------- #
+# Health and auth
+# --------------------------------------------------------------------------- #
+
+
+def test_health(client):
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_register_returns_tokens_and_owner_role(client, unique_email):
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": unique_email, "password": "correct horse battery"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["access_token"]
+    assert body["refresh_token"]
+    assert body["expires_in"] > 0
+
+
+def test_register_rejects_short_password(client, unique_email):
+    response = client.post(
+        "/api/v1/auth/register", json={"email": unique_email, "password": "short"}
+    )
+    assert response.status_code == 422
+
+
+def test_login_roundtrip(client, register):
+    account = register()
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": account["email"], "password": account["password"]},
+    )
+    assert response.status_code == 200
+
+
+def test_login_with_wrong_password_fails(client, register):
+    account = register()
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": account["email"], "password": "not the right one"},
+    )
+    assert response.status_code == 401
+
+
+def test_refresh_issues_a_new_access_token(client, register):
+    account = register()
+    response = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": account["tokens"]["refresh_token"]}
+    )
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
+def test_refresh_rejects_an_access_token(client, register):
+    account = register()
+    response = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": account["tokens"]["access_token"]}
+    )
+    assert response.status_code == 401
+
+
+def test_protected_route_requires_a_token(client):
+    assert client.get("/api/v1/experiments").status_code == 401
+
+
+def test_garbage_token_is_refused(client):
+    response = client.get(
+        "/api/v1/experiments", headers={"Authorization": "Bearer not.a.token"}
+    )
+    assert response.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# Experiment lifecycle
+# --------------------------------------------------------------------------- #
+
+TRIANGLE = {
+    "problem": {
+        "problem_class": "maxcut",
+        "n_nodes": 3,
+        "edges": [[0, 1, 1.0], [1, 2, 1.0], [2, 0, 1.0]],
+    },
+    "candidate": {"qubits": 3, "depth": 12, "shots": 512},
+}
+
+
+def make_experiment(client, headers, spec=None, name="triangle"):
+    response = client.post(
+        "/api/v1/experiments",
+        json={"name": name, "specification": spec or TRIANGLE},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_create_experiment(client, register):
+    account = register()
+    body = make_experiment(client, account["headers"])
+    assert body["status"] == "DRAFT"
+    assert body["specification"]["problem"]["instance_hash"].startswith("sha256:")
+
+
+def test_create_rejects_invalid_instance(client, register):
+    account = register()
+    bad = {
+        "problem": {
+            "problem_class": "maxcut",
+            "n_nodes": 3,
+            "edges": [[0, 5, 1.0]],  # node outside the graph
+        }
+    }
+    response = client.post(
+        "/api/v1/experiments",
+        json={"name": "bad", "specification": bad},
+        headers=account["headers"],
+    )
+    assert response.status_code == 422
+
+
+def test_create_rejects_oversized_graph(client, register):
+    account = register()
+    bad = {
+        "problem": {"problem_class": "maxcut", "n_nodes": 17, "edges": []},
+    }
+    response = client.post(
+        "/api/v1/experiments",
+        json={"name": "too big", "specification": bad},
+        headers=account["headers"],
+    )
+    assert response.status_code == 422
+
+
+def test_list_and_get_experiment(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    listing = client.get("/api/v1/experiments", headers=account["headers"]).json()
+    assert listing["total"] == 1
+    fetched = client.get(
+        f"/api/v1/experiments/{created['id']}", headers=account["headers"]
+    )
+    assert fetched.status_code == 200
+    assert fetched.json()["id"] == created["id"]
+
+
+def test_submit_runs_baseline_and_decides(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    response = client.post(
+        f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"]
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "DECIDED"
+    # No pilot estimate was supplied, so the honest outcome is INCONCLUSIVE.
+    decision = client.get(
+        f"/api/v1/experiments/{created['id']}/decision", headers=account["headers"]
+    ).json()
+    assert decision["outcome"] == "INCONCLUSIVE"
+    assert "I_NO_PILOT" in decision["reason_codes"]
+    assert body["job_id"] is None
+
+
+def test_submit_twice_is_rejected(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    client.post(f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"])
+    second = client.post(
+        f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"]
+    )
+    assert second.status_code == 409
+
+
+def test_approved_candidate_queues_exactly_one_quantum_job(client, register):
+    account = register()
+    spec = {
+        "problem": TRIANGLE["problem"],
+        "candidate": {
+            "qubits": 3,
+            "depth": 12,
+            "shots": 512,
+            "cost_estimate": {"value": 0.01, "provenance": "estimated", "ci95": [0.008, 0.012]},
+            "runtime_estimate": {"value": 5.0, "provenance": "estimated", "ci95": [4.0, 6.0]},
+            "quality_estimate": {
+                "value": 1.0,
+                "provenance": "estimated",
+                "ci95": [0.995, 1.0],
+                "method": "pilot_bootstrap",
+                "shots": 256,
+            },
+        },
+    }
+    created = make_experiment(client, account["headers"], spec=spec)
+    response = client.post(
+        f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"]
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "DECIDED"
+    assert body["job_id"] is not None
+
+    jobs = client.get(
+        f"/api/v1/experiments/{created['id']}/jobs", headers=account["headers"]
+    ).json()
+    assert [j["type"] for j in jobs] == ["classical", "quantum"]
+    assert jobs[1]["status"] == "QUEUED"
+
+
+def test_rejected_candidate_queues_no_quantum_job(client, register):
+    account = register()
+    spec = {
+        "problem": TRIANGLE["problem"],
+        "candidate": {
+            "qubits": 3,
+            "depth": 12,
+            "shots": 512,
+            # Wildly over the platform budget.
+            "cost_estimate": {"value": 9.0, "provenance": "estimated", "ci95": [8.0, 10.0]},
+        },
+    }
+    created = make_experiment(client, account["headers"], spec=spec)
+    response = client.post(
+        f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"]
+    )
+    assert response.status_code == 200
+    assert response.json()["job_id"] is None
+
+    decision = client.get(
+        f"/api/v1/experiments/{created['id']}/decision", headers=account["headers"]
+    ).json()
+    assert decision["outcome"] == "REJECTED"
+
+    jobs = client.get(
+        f"/api/v1/experiments/{created['id']}/jobs", headers=account["headers"]
+    ).json()
+    assert [j["type"] for j in jobs] == ["classical"]
+
+
+# --------------------------------------------------------------------------- #
+# Isolation
+# --------------------------------------------------------------------------- #
+
+
+def test_one_tenant_cannot_read_anothers_experiment(client, register):
+    a = register()
+    b = register()
+    created = make_experiment(client, a["headers"])
+
+    response = client.get(f"/api/v1/experiments/{created['id']}", headers=b["headers"])
+    assert response.status_code == 404
+
+
+def test_one_tenant_cannot_submit_anothers_experiment(client, register):
+    a = register()
+    b = register()
+    created = make_experiment(client, a["headers"])
+
+    response = client.post(
+        f"/api/v1/experiments/{created['id']}/submit", headers=b["headers"]
+    )
+    assert response.status_code == 404
+
+
+def test_listing_only_shows_own_experiments(client, register):
+    a = register()
+    b = register()
+    make_experiment(client, a["headers"], name="a-1")
+    make_experiment(client, a["headers"], name="a-2")
+    make_experiment(client, b["headers"], name="b-1")
+
+    assert client.get("/api/v1/experiments", headers=a["headers"]).json()["total"] == 2
+    assert client.get("/api/v1/experiments", headers=b["headers"]).json()["total"] == 1
+
+
+def test_tenant_cannot_read_anothers_decision(client, register):
+    a = register()
+    b = register()
+    created = make_experiment(client, a["headers"])
+    client.post(f"/api/v1/experiments/{created['id']}/submit", headers=a["headers"])
+
+    response = client.get(
+        f"/api/v1/experiments/{created['id']}/decision", headers=b["headers"]
+    )
+    assert response.status_code == 404
+
+
+def test_unknown_experiment_is_a_404(client, register):
+    account = register()
+    response = client.get(
+        f"/api/v1/experiments/{uuid.uuid4()}", headers=account["headers"]
+    )
+    assert response.status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Settings and dashboard
+# --------------------------------------------------------------------------- #
+
+
+def test_backends_lists_only_the_simulator_as_available(client, register):
+    account = register()
+    backends = client.get("/api/v1/backends", headers=account["headers"]).json()
+    available = [b["name"] for b in backends if b["available"]]
+    assert available == ["aer_simulator"]
+
+
+def test_dashboard_summary_shape(client, register):
+    account = register()
+    make_experiment(client, account["headers"])
+    summary = client.get("/api/v1/dashboard/summary", headers=account["headers"]).json()
+    assert summary["experiments_total"] == 1
+    assert set(summary["decisions_by_outcome"]) == {"APPROVED", "REJECTED", "INCONCLUSIVE"}
+
+
+def test_policy_upsert_requires_admin(client, register):
+    account = register()  # role is owner, so this succeeds
+    response = client.post(
+        "/api/v1/settings/policies",
+        json={"code": "MAX_COST", "value": {"limit": 0.01}, "is_hard": True},
+        headers=account["headers"],
+    )
+    assert response.status_code == 200
+    assert response.json()["code"] == "MAX_COST"

@@ -1,0 +1,60 @@
+"""Application settings, loaded from the environment."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # --- app ------------------------------------------------------------- #
+    app_name: str = "Aether"
+    environment: str = "development"
+    api_prefix: str = "/api/v1"
+    platform_version: str = "0.1.0"
+    policy_version: str = "1.0"
+
+    # --- database -------------------------------------------------------- #
+    database_url: str = "postgresql+psycopg://aether:aether@localhost:5432/aether"
+    database_echo: bool = False
+
+    # --- redis / rq ------------------------------------------------------ #
+    redis_url: str = "redis://localhost:6379/0"
+
+    # --- auth ------------------------------------------------------------ #
+    jwt_secret: str = Field(
+        default="dev-only-insecure-secret-change-me",
+        description="HS256 signing key. Must be set in production.",
+    )
+    jwt_algorithm: str = "HS256"
+    access_token_ttl_minutes: int = 30
+    refresh_token_ttl_days: int = 7
+
+    # --- llm / rag ------------------------------------------------------- #
+    llm_api_key: str | None = None
+    llm_model: str = "gpt-4o-mini"
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+
+    # --- sandbox --------------------------------------------------------- #
+    sandbox_image: str = "aether-sandbox:latest"
+    sandbox_timeout_seconds: int = 30
+    sandbox_memory_mb: int = 512
+    sandbox_cpus: float = 1.0
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() in {"production", "prod"}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

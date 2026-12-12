@@ -1,0 +1,84 @@
+# Local development stack.
+#
+# Isolation note: the `aether` superuser exists only so migrations can create
+# extensions and policies. The API and worker connect as `aether_app`, which is
+# not the table owner and has no BYPASSRLS, so Row Level Security actually applies.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aether-postgres
+    environment:
+      POSTGRES_USER: aether
+      POSTGRES_PASSWORD: aether
+      POSTGRES_DB: aether
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init/01_app_role.sql:/docker-entrypoint-initdb.d/01_app_role.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aether -d aether"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: aether-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: ./backend
+    container_name: aether-migrate
+    command: alembic upgrade head
+    environment:
+      DATABASE_URL: postgresql+psycopg://aether:aether@postgres:5432/aether
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    container_name: aether-backend
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+
+  worker:
+    build: ./backend
+    container_name: aether-worker
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command: rq worker aether --url redis://redis:6379/0
+    volumes:
+      - ./backend:/app
+
+volumes:
+  pgdata:
