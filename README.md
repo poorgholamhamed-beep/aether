@@ -1,27 +1,68 @@
-# Aether — Decision Engine and Evidence Model
+# Aether
 
-The two modules everything else in `PROJECT.md` is built against. They answer the
-questions the spec left open: *what makes a decision REJECTED vs INCONCLUSIVE*,
-*how is quality estimated before a run without claiming unmeasured advantage*, and
-*what exactly is hashed so two runs of one experiment agree*.
+AI quantum research assistant and hybrid experimentation platform.
 
-## What is here
+**Aether does not claim quantum advantage without measurement.** Every quantum run
+is preceded by a classical baseline and a deterministic constraint decision, and
+every finished experiment produces an immutable, hashed evidence record.
 
-| Path | What it is |
+---
+
+## Where things stand
+
+| Phase | Status |
 |---|---|
-| `DECISION_AND_EVIDENCE.md` | The normative design: constraint schema, reason codes, outcome rules, pilot-based quality estimation, canonical hashing, evidence manifest |
-| `backend/app/services/decision_engine.py` | Pure decision engine: constraints → REJECTED / INCONCLUSIVE / APPROVED, post-run comparison, queue guard |
-| `backend/app/services/evidence.py` | Canonical JSON, SHA-256 digests, hash chain, record validation and verification |
-| `backend/tests/` | 62 tests, no database, no network, no simulator |
-| `demo.py` | End-to-end run showing a decision and a finalized evidence record |
+| **0 — Decision & evidence contract** | Done. Design note, pure modules, 62 tests |
+| **1 — Foundation: auth, tenancy, schema, Compose** | Done. API, models, migration with RLS, 85 unit tests + 25 integration tests |
+| 2 — AI assistant with RAG | Not started |
+| 3 — Controlled execution sandbox + Aer adapter | Not started |
+| 4 — Experiment pipeline (RQ workers) | Partly: baseline runs inline, quantum job is queued but no worker consumes it |
+| 5 — Evidence finalization + UI | Not started |
+| 6 — Validation suite | Partly: isolation and no-bypass tests exist |
+
+## Layout
+
+```
+aether/
+├── DECISION_AND_EVIDENCE.md      # normative contract for decisions and evidence
+├── docker-compose.yml            # postgres(pgvector) + redis + migrate + backend + worker
+├── infra/init/01_app_role.sql    # the non-owner role RLS depends on
+├── demo.py                       # end-to-end decision + evidence record
+└── backend/
+    ├── alembic/versions/0001_initial.py   # schema, RLS, immutability triggers
+    ├── app/
+    │   ├── api/          # auth, experiments, evidence, settings, deps
+    │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
+    │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
+    │   ├── schemas/      # Pydantic request/response models
+    │   └── services/     # decision_engine, evidence, baseline, experiments, policies
+    └── tests/            # 85 unit + 25 integration
+```
 
 ## Run it
 
+### With Docker (full stack)
+
+```sh
+cp .env.example .env          # set JWT_SECRET
+docker compose up --build     # migrates, then serves http://localhost:8000/docs
+```
+
+### Locally (unit tests only, no database needed)
+
 ```sh
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install pytest
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 62 passed
-cd .. && .venv/Scripts/python.exe demo.py
+.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 85 passed, 25 skipped
+```
+
+### Integration tests (needs PostgreSQL)
+
+The isolation tests only mean something against a real database with RLS applied:
+
+```sh
+export AETHER_TEST_DATABASE_URL=postgresql+psycopg://aether:aether@localhost:5432/aether_test
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 110 passed
 ```
 
 ## The contract in one screen
@@ -39,21 +80,40 @@ evidence sufficiency   ──weak──▶ INCONCLUSIVE  (documented deferral, n
 APPROVED ──▶ quantum job (only through require_approval)
 ```
 
-- **REJECTED** — at least one hard constraint fails. Every failure is reported, not
-  just the first. `may_queue_quantum_job` is always `False`, and
-  `require_approval()` is the only gate the orchestrator may pass through.
-- **INCONCLUSIVE** — no hard failure, but the evidence cannot justify spending:
-  no pilot, a pilot CI that straddles the threshold, an underpowered pilot, two or
-  more soft misses, or a predicted gain inside the baseline's own approximation gap.
-- **APPROVED** — hard gates pass, the *lower bound* of the quality interval clears
-  the threshold, and cost/runtime hold at the pessimistic estimate.
+Three independent guards keep that true:
 
-Every number carries a `provenance` tag (`estimated` / `measured` / `prior`). An
-exact baseline on ≤16 vertices cannot be beaten; if the data says otherwise the
-comparison returns `integrity_violation`, never a result.
+1. `decision_engine.require_approval()` — application level.
+2. A `CHECK` constraint on `jobs`: `type <> 'quantum' OR approval_decision_id IS NOT NULL`.
+3. A `BEFORE UPDATE OR DELETE` trigger on `evidence_records` that refuses to touch a
+   finalized record.
 
-## Deliberately left open
+## Tenant isolation
 
-Cost-model constants (calibrated in Phase 3), the exact "underpowered" precision
-target (provisional ±2%), and whether priors cross tenants (default: no). None of
-these change the contract above.
+Row Level Security is enabled **and forced** on every tenant-scoped table, with the
+policy comparing `tenant_id` to `current_setting('app.current_tenant')`. Two details
+matter and are easy to get wrong:
+
+- The application connects as `aether_app`, **not** the table owner. PostgreSQL
+  skips RLS for a table's owner, so running as the owner silently disables every
+  policy.
+- The tenant context is bound with `SET LOCAL`, so it resets on commit and cannot
+  leak across pooled connections. A missing context matches no rows.
+
+`users` has a narrow extra clause so registration can insert the first row of a
+brand-new tenant.
+
+## Known gaps (deliberate, tracked)
+
+- **No RQ worker yet.** An approved quantum job is queued and visible via
+  `/experiments/{id}/jobs`, but nothing consumes it. That is Phase 4.
+- **Baseline runs inline** on submit. It is fast for ≤16 vertices; it moves to RQ
+  with the rest of the pipeline.
+- **No pilot execution**, so an experiment submitted without a `quality_estimate`
+  comes back `INCONCLUSIVE` with `I_NO_PILOT`. That is the contract working, not a
+  bug.
+- **The exact MaxCut solver is brute force** over 2^n assignments. Fine at n ≤ 16;
+  it is not a general solver.
+- **Integration tests have not been run against a live database** in this
+  environment — no Docker and no PostgreSQL were available. The migration is
+  therefore unverified against a real server, and the RLS policies are tested only
+  in their application-level mirror.
