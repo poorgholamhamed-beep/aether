@@ -1,0 +1,37 @@
+
+1. classical baseline (exact, n=5)
+----------------------------------
+{
+  "method": "exact_branch_and_bound",
+  "cut_value": 4.0,
+  "assignment": "00101",
+  "exact": true
+}
+
+2. pre-run decision
+-------------------
+outcome: APPROVED
+  - A_ALL_HARD_PASS
+  - A_QUALITY_CI_ABOVE
+  - A_WITHIN_BUDGET_PESSIMISTIC
+require_approval(): passed, a quantum job may be queued
+
+3. QAOA on Aer
+--------------
+best cut 4.0 of 4.0 optimum, hit rate 0.320, 2048 shots, seed 11
+
+4. measured comparison
+----------------------
+ratio to baseline: 1.0000  (95% CI 0.9997-1.0000)
+verdict: parity
+no advantage claimed: the candidate did not beat the exact baseline
+
+5. evidence record
+------------------
+content_hash : sha256:2078da87d4bd8d09c0ea856d5ceff75a9e2207934e85f18d129439ecbfc26002
+manifest_hash: sha256:34a55a7146a9782d08592a44d75b2bef08dd09da098c6093db6d116ebcb6ba2b
+verify_record(): OK
+
+6. tamper check
+---------------
+a tampered record is rejected: IntegrityViolation - content_hash mismatch: stored sha256:2078da87d4bd8d09c0ea856d5ceff75a9
