@@ -25,8 +25,9 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.api.deps import Principal, require_researcher
 from app.models import AuditLog, Tenant, User, UserRole
-from app.schemas import LoginRequest, RefreshRequest, RegisterRequest, TokenPair
+from app.schemas import LoginRequest, RefreshRequest, RegisterRequest, TokenPair, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -39,6 +40,21 @@ def _token_pair(user: User) -> TokenPair:
         refresh_token=create_refresh_token(user_id=user.id, tenant_id=user.tenant_id),
         expires_in=settings.access_token_ttl_minutes * 60,
     )
+
+
+@router.get("/me", response_model=UserOut)
+def me(
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> User:
+    """The caller's own account. The UI uses it to show who is signed in."""
+    bind_tenant(session, principal.tenant_id)
+    user = session.execute(
+        select(User).where(User.id == principal.user_id)
+    ).scalar_one_or_none()
+    if user is None:  # pragma: no cover - a valid token for a deleted user
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="account not found")
+    return user
 
 
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)

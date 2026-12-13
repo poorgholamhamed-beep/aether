@@ -1,0 +1,961 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Aether — quantum experimentation</title>
+<style>
+  /* ---------------------------------------------------------------------
+     Tokens. One accent, greys carry the interface, semantic colour always
+     paired with a word or a glyph.
+     --------------------------------------------------------------------- */
+  :root {
+    --bg:        #0b0e14;
+    --panel:     #121722;
+    --panel-2:   #171d2b;
+    --line:      #232b3d;
+    --line-soft: #1b2232;
+    --ink:       #e6ebf5;
+    --ink-dim:   #9aa6bd;
+    --ink-faint: #6b778e;
+    --accent:    #6ea8fe;
+    --accent-ink:#06101f;
+    --ok:        #4ade80;
+    --warn:      #fbbf24;
+    --bad:       #f87171;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;
+    --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
+    --radius: 10px;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg:        #f7f8fa;
+      --panel:     #ffffff;
+      --panel-2:   #f2f4f8;
+      --line:      #dfe3ec;
+      --line-soft: #eceff5;
+      --ink:       #10141c;
+      --ink-dim:   #55607a;
+      --ink-faint: #7d879c;
+      --accent:    #2563eb;
+      --accent-ink:#ffffff;
+      --ok:        #15803d;
+      --warn:      #a16207;
+      --bad:       #b91c1c;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+  /* ---------------------------------------------------------------- layout */
+  .app { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
+
+  .side {
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    padding: var(--s5) var(--s4);
+    display: flex; flex-direction: column; gap: var(--s6);
+    position: sticky; top: 0; height: 100vh;
+  }
+  .brand { display: flex; align-items: baseline; gap: var(--s2); }
+  .brand b { font-size: 17px; letter-spacing: -0.01em; }
+  .brand span { font-size: 12px; color: var(--ink-faint); }
+
+  nav { display: flex; flex-direction: column; gap: 2px; }
+  nav button {
+    display: flex; align-items: center; gap: var(--s3);
+    background: none; border: 0; text-align: left; cursor: pointer;
+    padding: var(--s2) var(--s3); border-radius: var(--s2);
+    color: var(--ink-dim); font-size: 14px;
+    transition: background 150ms ease-out, color 150ms ease-out;
+  }
+  nav button:hover { background: var(--panel-2); color: var(--ink); }
+  nav button[aria-current="page"] { background: var(--panel-2); color: var(--ink); font-weight: 600; }
+  nav button[aria-current="page"] .dot { background: var(--accent); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line); flex: none; }
+
+  .side-foot { margin-top: auto; font-size: 12px; color: var(--ink-faint); display: grid; gap: var(--s2); }
+  .side-foot .who { color: var(--ink-dim); word-break: break-all; }
+
+  main { padding: var(--s6) var(--s7) var(--s8); max-width: 1180px; width: 100%; min-width: 0; }
+
+  h1 { font-size: 22px; line-height: 1.2; margin: 0 0 var(--s2); letter-spacing: -0.015em; }
+  h2 { font-size: 15px; line-height: 1.2; margin: 0; letter-spacing: -0.005em; }
+  .lede { color: var(--ink-dim); margin: 0 0 var(--s6); max-width: 65ch; }
+  .eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-faint); }
+
+  /* ---------------------------------------------------------------- panels */
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: var(--s5);
+    min-width: 0;
+  }
+  .card + .card { margin-top: var(--s4); }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); margin-bottom: var(--s4); }
+  .stack { display: grid; gap: var(--s4); }
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s4); }
+  body { overflow-x: hidden; }
+
+  /* ---------------------------------------------------------------- forms */
+  .field { display: grid; gap: 6px; }
+  .field > label { font-size: 13px; color: var(--ink-dim); }
+  .field .hint { font-size: 12px; color: var(--ink-faint); }
+  input[type=text], input[type=email], input[type=password], input[type=number], textarea, select {
+    background: var(--bg); border: 1px solid var(--line); border-radius: var(--s2);
+    padding: 9px 11px; width: 100%;
+    transition: border-color 150ms ease-out;
+  }
+  input:hover, textarea:hover, select:hover { border-color: var(--ink-faint); }
+  textarea { resize: vertical; min-height: 96px; }
+  textarea.code { font-family: var(--mono); font-size: 13px; line-height: 1.55; min-height: 210px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
+    border-radius: var(--s2); border: 1px solid var(--line);
+    background: var(--panel-2); color: var(--ink);
+    padding: 9px 16px; cursor: pointer; font-size: 14px; font-weight: 500;
+    transition: background 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--ink-faint); }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.ghost { background: none; }
+  .btn.small { padding: 5px 10px; font-size: 13px; }
+
+  /* ---------------------------------------------------------------- table */
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th {
+    text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--ink-faint); font-weight: 500; padding: 0 var(--s3) var(--s2) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  td { padding: var(--s3) var(--s3) var(--s3) 0; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr { cursor: pointer; transition: background 150ms ease-out; }
+  tbody tr:hover { background: var(--panel-2); }
+  tbody tr[aria-selected="true"] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
+  td.num { font-variant-numeric: tabular-nums; }
+
+  /* ---------------------------------------------------------------- badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; font-weight: 600; letter-spacing: .01em;
+    padding: 2px 8px; border-radius: 99px; border: 1px solid;
+    white-space: nowrap;
+  }
+  .badge.ok   { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 40%, transparent);   background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .badge.bad  { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 40%, transparent);  background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .badge.mute { color: var(--ink-dim); border-color: var(--line); background: var(--panel-2); }
+
+  /* ---------------------------------------------------------------- misc */
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: var(--s2) var(--s4); font-size: 14px; }
+  .kv dt { color: var(--ink-dim); }
+  .kv dd { margin: 0; word-break: break-word; }
+  .mono { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+  pre.mono { white-space: pre-wrap; }
+  .muted { color: var(--ink-dim); }
+  .faint { color: var(--ink-faint); }
+  .row { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+
+  .empty { text-align: center; padding: var(--s7) var(--s5); color: var(--ink-dim); }
+  .empty strong { display: block; color: var(--ink); margin-bottom: var(--s2); font-size: 15px; }
+
+  .err {
+    border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent);
+    background: color-mix(in srgb, var(--bad) 10%, transparent);
+    color: var(--bad); border-radius: var(--s2); padding: var(--s3) var(--s4);
+    font-size: 14px; display: flex; gap: var(--s2); align-items: baseline;
+  }
+  .err .tag { font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 11px; }
+
+  .note {
+    border-left: 2px solid var(--accent); padding: var(--s2) 0 var(--s2) var(--s4);
+    color: var(--ink-dim); font-size: 14px; max-width: 65ch;
+  }
+
+  /* evidence hash chain */
+  .chain { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; font-family: var(--mono); font-size: 12px; min-width: 0; }
+  .chain .node { border: 1px solid var(--line); border-radius: var(--s2); padding: 6px 10px; background: var(--bg); }
+  .chain .arrow { color: var(--ink-faint); }
+
+  /* timeline of an experiment's life */
+  .steps { display: grid; gap: 0; }
+  .step { display: grid; grid-template-columns: 22px 1fr; gap: var(--s3); position: relative; padding-bottom: var(--s4); }
+  .step:last-child { padding-bottom: 0; }
+  .step::before {
+    content: ""; position: absolute; left: 10px; top: 18px; bottom: 0;
+    width: 1px; background: var(--line);
+  }
+  .step:last-child::before { display: none; }
+  .step .mark {
+    width: 21px; height: 21px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--panel); display: grid; place-items: center;
+    font-size: 11px; color: var(--ink-faint); z-index: 1;
+  }
+  .step.done .mark { border-color: color-mix(in srgb, var(--ok) 60%, transparent); color: var(--ok); }
+  .step.active .mark { border-color: var(--accent); color: var(--accent); }
+  .step .body { padding-top: 1px; }
+  .step .body b { font-size: 14px; font-weight: 600; }
+  .step .body p { margin: 2px 0 0; font-size: 13px; color: var(--ink-dim); }
+
+  /* skeleton */
+  .skel { background: var(--panel-2); border-radius: 6px; height: 14px; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: .55 } 50% { opacity: 1 } }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+
+  /* auth screen */
+  .auth { min-height: 100vh; display: grid; place-items: center; padding: var(--s5); }
+  .auth .card { width: 100%; max-width: 400px; }
+  .auth .brand { justify-content: center; margin-bottom: var(--s5); }
+
+  /* detail pane */
+  .detail { border-left: 1px solid var(--line); padding-left: var(--s5); }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; height: auto; flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--s4); border-right: 0; border-bottom: 1px solid var(--line); }
+    .side-foot { margin: 0; }
+    nav { flex-direction: row; flex-wrap: wrap; }
+    main { padding: var(--s5) var(--s4) var(--s7); }
+    .grid-2 { grid-template-columns: 1fr; }
+    .detail { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: var(--s5); margin-top: var(--s5); }
+    .kv { grid-template-columns: 1fr; gap: 2px var(--s3); }
+    .kv dd { margin-bottom: var(--s3); }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------------- *
+ * Configuration
+ * ---------------------------------------------------------------------- */
+
+const API = new URLSearchParams(location.search).get("api") || "http://127.0.0.1:8000";
+const PREFIX = "/api/v1";
+const TOKENS = "aether.tokens";
+
+/* ---------------------------------------------------------------------- *
+ * State — the whole app is one object, rendered from scratch.
+ * ---------------------------------------------------------------------- */
+
+const state = {
+  tokens: null,
+  user: null,
+  view: "experiments",
+  experiments: [],
+  selected: null,        // experiment id
+  detail: null,          // { experiment, decision, jobs, evidence, verify }
+  loading: { list: false, detail: false },
+  error: null,
+  busy: false,
+  notice: null,
+  specText: null,        // edited specification JSON
+};
+
+/* ---------------------------------------------------------------------- *
+ * Transport
+ * ---------------------------------------------------------------------- */
+
+function readableDetail(detail) {
+  if (typeof detail === "string") return detail;
+  // FastAPI validation errors arrive as a list of {loc, msg, type}.
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => {
+        const where = Array.isArray(d.loc) ? d.loc.filter((x) => x !== "body").join(".") : "";
+        return where ? `${where}: ${d.msg}` : d.msg;
+      })
+      .join(" · ");
+  }
+  if (detail && typeof detail === "object" && detail.msg) return detail.msg;
+  return JSON.stringify(detail);
+}
+
+class ApiError extends Error {
+  constructor(status, detail) {
+    super(readableDetail(detail));
+    this.status = status;
+  }
+}
+
+async function api(path, { method = "GET", body, auth = true } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (auth && state.tokens) headers.Authorization = `Bearer ${state.tokens.access_token}`;
+
+  let res;
+  try {
+    res = await fetch(API + PREFIX + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, `Cannot reach the API at ${API}. Is the backend running?`);
+  }
+
+  if (res.status === 401 && auth && state.tokens?.refresh_token) {
+    const refreshed = await tryRefresh();
+    if (refreshed) return api(path, { method, body, auth });
+  }
+
+  const text = await res.text();
+  const data = text ? safeJson(text) : null;
+  if (!res.ok) {
+    throw new ApiError(res.status, (data && (data.detail || data.message)) || res.statusText);
+  }
+  return data;
+}
+
+function safeJson(t) { try { return JSON.parse(t); } catch { return t; } }
+
+async function tryRefresh() {
+  try {
+    const res = await fetch(API + PREFIX + "/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: state.tokens.refresh_token }),
+    });
+    if (!res.ok) return false;
+    saveTokens(await res.json());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function saveTokens(t) {
+  state.tokens = t;
+  localStorage.setItem(TOKENS, JSON.stringify(t));
+}
+
+function signOut() {
+  state.tokens = null;
+  state.user = null;
+  state.experiments = [];
+  state.selected = null;
+  state.detail = null;
+  localStorage.removeItem(TOKENS);
+  render();
+}
+
+/* ---------------------------------------------------------------------- *
+ * Formatting
+ * ---------------------------------------------------------------------- */
+
+const STATUS_TONE = {
+  DRAFT: "mute", SUBMITTED: "mute", BASELINE_RUNNING: "warn", BASELINE_DONE: "warn",
+  DECIDED: "warn", QUANTUM_RUNNING: "warn", COMPARED: "warn", FINALIZED: "ok", FAILED: "bad",
+};
+const OUTCOME_TONE = { APPROVED: "ok", INCONCLUSIVE: "warn", REJECTED: "bad" };
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+function badge(text, tone) {
+  return `<span class="badge ${tone || "mute"}">${esc(text)}</span>`;
+}
+
+function shortHash(h, n = 14) {
+  if (!h) return "—";
+  const body = h.replace(/^sha256:/, "");
+  return `${body.slice(0, n)}…`;
+}
+
+function fmtTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleString(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+function fmtNum(v, digits = 3) {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = Number(v);
+  return isNaN(n) ? String(v) : n.toFixed(digits);
+}
+
+/* ---------------------------------------------------------------------- *
+ * Views
+ * ---------------------------------------------------------------------- */
+
+function render() {
+  const root = document.getElementById("root");
+  if (!state.tokens) { root.innerHTML = authView(); wireAuth(); return; }
+  root.innerHTML = shellView();
+  wireShell();
+}
+
+function authView() {
+  const mode = state.authMode || "login";
+  const isLogin = mode === "login";
+  return `
+  <div class="auth">
+    <div class="card">
+      <div class="brand"><b>Aether</b><span>quantum experimentation</span></div>
+      <h1>${isLogin ? "Sign in" : "Create a workspace"}</h1>
+      <p class="lede">${isLogin
+        ? "Your experiments, decisions and evidence records."
+        : "A workspace is isolated at the database level, not just in the interface."}</p>
+      <form id="auth-form" class="stack" novalidate>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" required />
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password"
+                 autocomplete="${isLogin ? "current-password" : "new-password"}" required />
+          ${isLogin ? "" : `<span class="hint">At least 12 characters.</span>`}
+        </div>
+        ${isLogin ? "" : `
+        <div class="field">
+          <label for="tenant">Workspace name</label>
+          <input id="tenant" name="tenant_name" type="text" required />
+        </div>`}
+        <div id="auth-error"></div>
+        <button class="btn primary" type="submit" ${state.busy ? "disabled" : ""}>
+          ${state.busy ? "Working…" : isLogin ? "Sign in" : "Create workspace"}
+        </button>
+        <button class="btn ghost small" type="button" id="auth-switch">
+          ${isLogin ? "Create a workspace instead" : "I already have an account"}
+        </button>
+      </form>
+    </div>
+  </div>`;
+}
+
+function shellView() {
+  const email = state.user?.email || "";
+  return `
+  <div class="app">
+    <aside class="side">
+      <div class="brand"><b>Aether</b><span>0.1.0</span></div>
+      <nav aria-label="Sections">
+        ${navButton("experiments", "Experiments")}
+        ${navButton("new", "New experiment")}
+      </nav>
+      <div class="side-foot">
+        <div class="who">${esc(email)}</div>
+        <button class="btn ghost small" id="sign-out">Sign out</button>
+      </div>
+    </aside>
+    <main>${state.view === "new" ? newExperimentView() : experimentsView()}</main>
+  </div>`;
+}
+
+function navButton(view, label) {
+  return `<button data-nav="${view}" ${state.view === view ? 'aria-current="page"' : ""}>
+    <span class="dot"></span>${esc(label)}</button>`;
+}
+
+/* --------------------------------------------------------------- list ---- */
+
+function experimentsView() {
+  return `
+    <h1>Experiments</h1>
+    <p class="lede">Every quantum run is preceded by a classical baseline and a deterministic
+      decision. Only an approved candidate reaches the simulator.</p>
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>All experiments</h2>
+          <button class="btn small" id="refresh">Refresh</button>
+        </div>
+        ${state.loading.list ? listSkeleton() : listBody()}
+      </section>
+      <section>${state.detail ? detailView() : emptyDetail()}</section>
+    </div>`;
+}
+
+function listSkeleton() {
+  return `<div class="stack" style="gap:var(--s3)">
+    ${[90, 70, 80, 60].map((w) => `<div class="skel" style="width:${w}%"></div>`).join("")}
+  </div>`;
+}
+
+function listBody() {
+  if (state.error && !state.experiments.length) {
+    return `<div class="err"><span class="tag">error</span><span>${esc(state.error)}</span></div>`;
+  }
+  if (!state.experiments.length) {
+    return `<div class="empty">
+      <strong>No experiments yet</strong>
+      Create one to run a candidate against a classical baseline.
+      <div style="margin-top:var(--s4)"><button class="btn primary" id="go-new">New experiment</button></div>
+    </div>`;
+  }
+  return `<table>
+    <thead><tr><th>Name</th><th>Status</th><th>Created</th></tr></thead>
+    <tbody>
+      ${state.experiments.map((e) => `
+        <tr data-open="${esc(e.id)}" ${state.selected === e.id ? 'aria-selected="true"' : ""}>
+          <td>${esc(e.name)}</td>
+          <td>${badge(e.status, STATUS_TONE[e.status])}</td>
+          <td class="num muted" style="white-space:nowrap">${esc(fmtTime(e.created_at))}</td>
+        </tr>`).join("")}
+    </tbody>
+  </table>`;
+}
+
+function emptyDetail() {
+  return `<div class="card"><div class="empty">
+    <strong>Nothing selected</strong>
+    Choose an experiment to see its decision and evidence.
+  </div></div>`;
+}
+
+/* ------------------------------------------------------------- detail ---- */
+
+function detailView() {
+  if (state.loading.detail) {
+    return `<div class="card"><div class="stack" style="gap:var(--s3)">
+      <div class="skel" style="width:55%"></div>
+      <div class="skel" style="width:85%"></div>
+      <div class="skel" style="width:70%"></div>
+    </div></div>`;
+  }
+  const d = state.detail;
+  if (!d) return emptyDetail();
+  const { experiment, decision, jobs, evidence, verify } = d;
+  const spec = experiment.specification || {};
+  const problem = spec.problem || {};
+  const candidate = spec.candidate || {};
+
+  const canSubmit = experiment.status === "DRAFT";
+  const latest = evidence && evidence.length ? evidence[evidence.length - 1] : null;
+  const sections = latest?.manifest?.sections || {};
+  const comparison = sections.comparison || {};
+
+  return `
+  <div class="detail">
+    <div class="card">
+      <div class="card-head">
+        <h2>${esc(experiment.name)}</h2>
+        ${badge(experiment.status, STATUS_TONE[experiment.status])}
+      </div>
+      <dl class="kv">
+        <dt>Problem</dt><dd>${esc(problem.problem_class || "—")} · ${esc(problem.n_nodes ?? "—")} nodes · ${esc((problem.edges || []).length)} edges</dd>
+        <dt>Candidate</dt><dd>${esc(candidate.qubits ?? "—")} qubits · depth ${esc(candidate.depth ?? "—")} · ${esc(candidate.shots ?? "—")} shots</dd>
+        <dt>Backend</dt><dd class="mono">${esc(candidate.backend || "—")}</dd>
+        <dt>Created</dt><dd>${esc(fmtTime(experiment.created_at))}</dd>
+      </dl>
+      <div class="row" style="margin-top:var(--s5)">
+        <button class="btn primary" id="submit-exp" ${canSubmit && !state.busy ? "" : "disabled"}>
+          ${state.busy ? "Running…" : canSubmit ? "Submit & run" : "Already submitted"}
+        </button>
+        <button class="btn ghost small" id="edit-spec">Edit specification</button>
+      </div>
+      ${state.notice ? `<p class="note" style="margin-top:var(--s4)">${esc(state.notice)}</p>` : ""}
+      <div id="detail-error">${state.error ? `<div class="err" style="margin-top:var(--s4)"><span class="tag">error</span><span>${esc(state.error)}</span></div>` : ""}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Lifecycle</h2></div>
+      ${lifecycle(experiment, decision, jobs, latest)}
+    </div>
+
+    ${decision ? `
+    <div class="card">
+      <div class="card-head">
+        <h2>Decision</h2>
+        ${badge(decision.outcome, OUTCOME_TONE[decision.outcome])}
+      </div>
+      <p class="muted" style="margin:0 0 var(--s4);font-size:14px">
+        Policy ${esc(decision.policy_version)} · ${esc(fmtTime(decision.created_at))}
+      </p>
+      <ul style="margin:0;padding-left:18px;display:grid;gap:var(--s2)">
+        ${(decision.findings || []).map((f) => `
+          <li style="font-size:14px">
+            <span class="mono faint">${esc(f.code)}</span><br/>
+            <span class="muted">${esc(f.message || "")}</span>
+          </li>`).join("") || '<li class="muted">No findings recorded.</li>'}
+      </ul>
+    </div>` : ""}
+
+    ${latest ? evidenceCard(latest, sections, comparison, verify) : ""}
+  </div>`;
+}
+
+function lifecycle(experiment, decision, jobs, latest) {
+  const order = ["DRAFT", "BASELINE_DONE", "DECIDED", "FINALIZED"];
+  const idx = order.indexOf(experiment.status);
+  const done = (step) => idx >= order.indexOf(step) || experiment.status === "FINALIZED";
+  const classical = (jobs || []).find((j) => j.type === "classical");
+  const quantum = (jobs || []).find((j) => j.type === "quantum");
+
+  const step = (state_, title, body) => `
+    <div class="step ${state_}">
+      <div class="mark" aria-hidden="true">${state_ === "done" ? "✓" : state_ === "active" ? "•" : ""}</div>
+      <div class="body"><b>${esc(title)}</b>${body ? `<p>${esc(body)}</p>` : ""}</div>
+    </div>`;
+
+  return `<div class="steps">
+    ${step(experiment.status === "DRAFT" ? "active" : "done", "Specification stored",
+      experiment.status === "DRAFT" ? "Not submitted yet" : "Structural validation passed")}
+    ${step(classical ? (classical.status === "SUCCEEDED" ? "done" : classical.status === "FAILED" ? "active" : "active") : "",
+      "Classical baseline", classical ? `Exact solver · ${classical.status.toLowerCase()}` : "Runs before any decision")}
+    ${step(decision ? "done" : "", "Decision",
+      decision ? `${decision.outcome} by policy ${decision.policy_version}` : "Deterministic, not learned")}
+    ${step(quantum ? (quantum.status === "SUCCEEDED" ? "done" : quantum.status === "FAILED" ? "active" : "active") : "",
+      "Quantum run", quantum ? `Aer simulator · ${quantum.status.toLowerCase()}` : "Only reachable through an approval")}
+    ${step(latest ? "done" : "", "Evidence record",
+      latest ? `Finalized · ${shortHash(latest.content_hash)}` : "Written after the comparison")}
+  </div>`;
+}
+
+function evidenceCard(record, sections, comparison, verify) {
+  const q = sections.quantum_run || {};
+  const baseline = sections.baseline || {};
+  const quality = comparison.quality || {};
+  const verdictTone = comparison.verdict === "parity" ? "mute"
+    : comparison.verdict === "quantum_better_beyond_noise" ? "ok"
+    : comparison.verdict === "integrity_violation" ? "bad" : "warn";
+
+  return `
+  <div class="card">
+    <div class="card-head">
+      <h2>Evidence</h2>
+      <div class="row">
+        ${badge(`record ${record.status.toLowerCase()}`, record.status === "FINALIZED" ? "ok" : "warn")}
+        ${verify ? badge(verify.verified ? "hashes verify" : "hash check failed", verify.verified ? "ok" : "bad") : ""}
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:var(--s5)">
+      <div>
+        <div class="eyebrow" style="margin-bottom:var(--s2)">Measured vs baseline</div>
+        <div style="font-size:26px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums">
+          ${fmtNum(q.cut_value, 2)} <span class="faint" style="font-size:15px;font-weight:400">/ ${fmtNum(baseline.cut_value, 2)} optimum</span>
+        </div>
+        <div class="muted" style="font-size:13px;margin-top:2px">
+          ${esc(q.shots ?? "—")} shots · seed ${esc(q.seed ?? "—")} · hit rate ${fmtNum(q.hit_rate, 3)}
+        </div>
+      </div>
+      <div>
+        <div class="eyebrow" style="margin-bottom:var(--s2)">Verdict</div>
+        <div style="margin-bottom:6px">${badge(comparison.verdict || "—", verdictTone)}</div>
+        <div class="muted" style="font-size:13px">
+          Ratio ${fmtNum(quality.value, 4)}
+          ${quality.ci95 ? `· 95% CI ${fmtNum(quality.ci95[0], 3)}–${fmtNum(quality.ci95[1], 3)}` : ""}
+        </div>
+      </div>
+    </div>
+
+    <div class="note" style="margin-bottom:var(--s5)">
+      ${comparison.verdict === "parity"
+        ? "The candidate matched the exact baseline and did not beat it. No quantum advantage is claimed."
+        : comparison.verdict === "quantum_better_beyond_noise"
+        ? "This would be an integrity violation against an exact baseline and is rejected by the contract."
+        : "The classical baseline scored at least as well. No quantum advantage is claimed."}
+    </div>
+
+    <div class="eyebrow" style="margin-bottom:var(--s2)">Hash chain</div>
+    <div class="chain">
+      <span class="node">genesis</span>
+      <span class="arrow">→</span>
+      <span class="node">content ${shortHash(record.content_hash)}</span>
+      <span class="arrow">→</span>
+      <span class="node">manifest ${shortHash(record.manifest_hash)}</span>
+    </div>
+    <p class="faint" style="font-size:12px;margin:var(--s3) 0 0">
+      Re-derive either hash from the stored manifest; a single changed field is detected.
+    </p>
+
+    <details style="margin-top:var(--s5)">
+      <summary style="cursor:pointer;color:var(--ink-dim);font-size:14px">Full manifest</summary>
+      <pre class="mono" style="margin-top:var(--s3);overflow:auto;max-height:420px;background:var(--bg);
+        border:1px solid var(--line);border-radius:var(--s2);padding:var(--s4)">${esc(JSON.stringify(record.manifest, null, 2))}</pre>
+    </details>
+  </div>`;
+}
+
+/* ----------------------------------------------------------------- new ---- */
+
+function defaultSpec() {
+  return {
+    problem: {
+      problem_class: "maxcut",
+      n_nodes: 5,
+      edges: [[0, 1, 1.0], [1, 2, 1.0], [2, 3, 1.0], [3, 4, 1.0], [4, 0, 1.0]],
+    },
+    candidate: {
+      qubits: 5,
+      depth: 2,
+      shots: 2048,
+      backend: "aer_simulator",
+      seed: 11,
+      cost_estimate: { value: 0.0, provenance: "estimated" },
+      runtime_estimate: { value: 0.5, provenance: "estimated" },
+      quality_estimate: { value: 1.02, provenance: "estimated", ci95: [1.01, 1.03] },
+    },
+  };
+}
+
+function newExperimentView() {
+  // Seed the state, not just the textarea: `state` is what submit reads.
+  if (state.specText === null) state.specText = JSON.stringify(defaultSpec(), null, 2);
+  const text = state.specText;
+  return `
+    <h1>New experiment</h1>
+    <p class="lede">A candidate is described as JSON. The platform validates it, runs the exact
+      classical baseline, then decides — deterministically — whether a quantum run is justified.</p>
+    <div class="card">
+      <div class="stack">
+        <div class="field">
+          <label for="exp-name">Name</label>
+          <input id="exp-name" type="text" placeholder="Pentagon, 5 nodes" value="${esc(state.newName || "")}" />
+        </div>
+        <div id="new-error">${state.error ? `<div class="err"><span class="tag">error</span><span>${esc(state.error)}</span></div>` : ""}</div>
+        <div class="row">
+          <button class="btn primary" id="create-exp" ${state.busy ? "disabled" : ""}>
+            ${state.busy ? "Creating…" : "Create experiment"}
+          </button>
+          <button class="btn ghost" id="reset-spec">Reset to example</button>
+        </div>
+        <div class="field">
+          <label for="exp-spec">Specification</label>
+          <textarea id="exp-spec" class="code" spellcheck="false">${esc(text)}</textarea>
+          <span class="hint">The <span class="mono">quality_estimate</span> is what the decision reasons
+            over. Remove it and the engine will defer as INCONCLUSIVE rather than guess.</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ---------------------------------------------------------------------- *
+ * Behaviour
+ * ---------------------------------------------------------------------- */
+
+function wireAuth() {
+  const form = document.getElementById("auth-form");
+  const switchBtn = document.getElementById("auth-switch");
+  if (switchBtn) {
+    switchBtn.onclick = () => {
+      state.authMode = (state.authMode || "login") === "login" ? "register" : "login";
+      state.error = null;
+      render();
+    };
+  }
+  if (!form) return;
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form);
+    const mode = state.authMode || "login";
+    state.busy = true; state.error = null; render();
+    try {
+      const payload = { email: fd.get("email"), password: fd.get("password") };
+      if (mode === "register") payload.tenant_name = fd.get("tenant_name");
+      const tokens = await api(`/auth/${mode === "register" ? "register" : "login"}`,
+        { method: "POST", body: payload, auth: false });
+      saveTokens(tokens);
+      state.busy = false;
+      await loadMe();
+      await loadExperiments();
+    } catch (err) {
+      state.busy = false;
+      state.error = err.message;
+      render();
+      const box = document.getElementById("auth-error");
+      if (box) box.innerHTML = `<div class="err"><span class="tag">error</span><span>${esc(err.message)}</span></div>`;
+    }
+  };
+}
+
+function wireShell() {
+  document.querySelectorAll("[data-nav]").forEach((b) => {
+    b.onclick = () => {
+      state.view = b.dataset.nav;
+      state.error = null; state.notice = null;
+      render();
+    };
+  });
+  const out = document.getElementById("sign-out");
+  if (out) out.onclick = signOut;
+
+  const refresh = document.getElementById("refresh");
+  if (refresh) refresh.onclick = () => loadExperiments();
+
+  const goNew = document.getElementById("go-new");
+  if (goNew) goNew.onclick = () => { state.view = "new"; render(); };
+
+  document.querySelectorAll("[data-open]").forEach((tr) => {
+    tr.onclick = () => openExperiment(tr.dataset.open);
+  });
+
+  const submit = document.getElementById("submit-exp");
+  if (submit) submit.onclick = () => submitExperiment();
+
+  const edit = document.getElementById("edit-spec");
+  if (edit) edit.onclick = () => {
+    state.specText = JSON.stringify(state.detail.experiment.specification, null, 2);
+    state.newName = state.detail.experiment.name;
+    state.view = "new";
+    render();
+  };
+
+  const create = document.getElementById("create-exp");
+  if (create) create.onclick = () => createExperiment();
+
+  const reset = document.getElementById("reset-spec");
+  if (reset) reset.onclick = () => { state.specText = null; state.error = null; render(); };
+
+  const nameInput = document.getElementById("exp-name");
+  if (nameInput) nameInput.oninput = () => { state.newName = nameInput.value; };
+  const specInput = document.getElementById("exp-spec");
+  if (specInput) specInput.oninput = () => { state.specText = specInput.value; };
+}
+
+/* ------------------------------------------------------------- loading --- */
+
+async function loadMe() {
+  try {
+    state.user = await api("/auth/me");
+  } catch {
+    state.user = null;
+  }
+}
+
+async function loadExperiments() {
+  state.loading.list = true; state.error = null; render();
+  try {
+    const data = await api("/experiments?limit=100");
+    state.experiments = data.items || [];
+  } catch (err) {
+    state.error = err.message;
+  } finally {
+    state.loading.list = false;
+    render();
+  }
+}
+
+async function openExperiment(id) {
+  state.selected = id;
+  state.loading.detail = true;
+  state.detail = null;
+  state.error = null; state.notice = null;
+  render();
+  try {
+    const experiment = await api(`/experiments/${id}`);
+    const jobs = await api(`/experiments/${id}/jobs`).catch(() => []);
+    const decision = await api(`/experiments/${id}/decision`).catch(() => null);
+    const evidence = await api(`/experiments/${id}/evidence`).catch(() => []);
+    const verify = evidence.length
+      ? await api(`/experiments/${id}/evidence/verify`).catch(() => null)
+      : null;
+    state.detail = { experiment, decision, jobs, evidence, verify };
+  } catch (err) {
+    state.error = err.message;
+  } finally {
+    state.loading.detail = false;
+    render();
+  }
+}
+
+async function submitExperiment() {
+  const id = state.selected;
+  if (!id) return;
+  state.busy = true; state.error = null; state.notice = null;
+  render();
+  try {
+    const res = await api(`/experiments/${id}/submit`, { method: "POST" });
+    state.notice = res.detail;
+  } catch (err) {
+    state.error = err.message;
+  } finally {
+    state.busy = false;
+  }
+  await openExperiment(id);
+  await loadExperiments();
+}
+
+async function createExperiment() {
+  const name = (state.newName || "").trim();
+  // Read the textarea itself: it is the source of truth for what the user sees.
+  // Seeding from state alone sent an empty body on the very first click.
+  const textarea = document.getElementById("exp-spec");
+  if (textarea) state.specText = textarea.value;
+  const nameInput = document.getElementById("exp-name");
+  if (nameInput) state.newName = nameInput.value;
+
+  let spec;
+  try {
+    spec = JSON.parse(state.specText ?? "{}");
+  } catch (err) {
+    state.error = `The specification is not valid JSON: ${err.message}`;
+    render();
+    return;
+  }
+  if (!name) {
+    state.error = "Give the experiment a name.";
+    render();
+    return;
+  }
+  state.busy = true; state.error = null;
+  render();
+  try {
+    const created = await api("/experiments", {
+      method: "POST",
+      body: { name, specification: spec },
+    });
+    state.busy = false;
+    state.view = "experiments";
+    state.newName = "";
+    await loadExperiments();
+    await openExperiment(created.id);
+  } catch (err) {
+    state.busy = false;
+    state.error = err.message;
+    render();
+  }
+}
+
+/* ---------------------------------------------------------------------- *
+ * Boot
+ * ---------------------------------------------------------------------- */
+
+(async function boot() {
+  const raw = localStorage.getItem(TOKENS);
+  if (raw) {
+    try { state.tokens = JSON.parse(raw); } catch { state.tokens = null; }
+  }
+  if (state.tokens) {
+    await loadMe();
+    if (!state.user) {
+      const ok = await tryRefresh();
+      if (ok) await loadMe();
+      if (!state.user) { signOut(); return; }
+    }
+    await loadExperiments();
+  } else {
+    render();
+  }
+})();
+</script>
+</body>
+</html>
