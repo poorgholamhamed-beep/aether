@@ -13,7 +13,7 @@ every finished experiment produces an immutable, hashed evidence record.
 | Phase | Status |
 |---|---|
 | **0 — Decision & evidence contract** | Done. Design note, pure modules, 62 tests |
-| **1 — Foundation: auth, tenancy, schema, Compose** | Done. API, models, migration with RLS, 85 unit tests + 25 integration tests |
+| **1 — Foundation: auth, tenancy, schema, Compose** | Done and verified against PostgreSQL 16. API, models, migration with RLS, 126 tests |
 | 2 — AI assistant with RAG | Not started |
 | 3 — Controlled execution sandbox + Aer adapter | Not started |
 | 4 — Experiment pipeline (RQ workers) | Partly: baseline runs inline, quantum job is queued but no worker consumes it |
@@ -36,7 +36,7 @@ aether/
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
     │   └── services/     # decision_engine, evidence, baseline, experiments, policies
-    └── tests/            # 85 unit + 25 integration
+    └── tests/            # 85 unit + 41 integration (RLS, triggers, API)
 ```
 
 ## Run it
@@ -53,7 +53,7 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 85 passed, 25 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 85 passed, 41 skipped
 ```
 
 ### Integration tests (needs PostgreSQL)
@@ -61,8 +61,8 @@ cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 85 passed, 25 s
 The isolation tests only mean something against a real database with RLS applied:
 
 ```sh
-export AETHER_TEST_DATABASE_URL=postgresql+psycopg://aether:aether@localhost:5432/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 110 passed
+export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 126 passed
 ```
 
 ## The contract in one screen
@@ -102,6 +102,9 @@ matter and are easy to get wrong:
 `users` has a narrow extra clause so registration can insert the first row of a
 brand-new tenant.
 
+Local PostgreSQL setup and the defects the database run uncovered are documented in
+[docs/local-postgres.md](docs/local-postgres.md).
+
 ## Known gaps (deliberate, tracked)
 
 - **No RQ worker yet.** An approved quantum job is queued and visible via
@@ -113,7 +116,9 @@ brand-new tenant.
   bug.
 - **The exact MaxCut solver is brute force** over 2^n assignments. Fine at n ≤ 16;
   it is not a general solver.
-- **Integration tests have not been run against a live database** in this
-  environment — no Docker and no PostgreSQL were available. The migration is
-  therefore unverified against a real server, and the RLS policies are tested only
-  in their application-level mirror.
+- **pgvector is not installed** on the local PostgreSQL, so the RAG table falls
+  back to a `TEXT` embedding column and cannot do vector search. Irrelevant until
+  Phase 2; `docker compose` uses the `pgvector/pgvector:pg16` image, which has it.
+- **Docker is not installed** here, so `docker-compose.yml` has not been run
+  end to end. Its shape is verified only in that the migration it invokes works
+  against a local server.
