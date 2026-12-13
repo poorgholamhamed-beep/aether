@@ -487,3 +487,149 @@ def test_an_inconclusive_experiment_never_reaches_the_simulator(client, register
         f"/api/v1/experiments/{experiment_id}/evidence", headers=account["headers"]
     ).json()
     assert evidence == []
+
+
+# --------------------------------------------------------------------------- #
+# The assistant: grounded answers, stored with their citations
+# --------------------------------------------------------------------------- #
+
+
+def _seed_corpus() -> None:
+    from app.core.database import SessionLocal
+    from app.seed.load import load
+
+    session = SessionLocal()
+    try:
+        load(session)
+    finally:
+        session.close()
+
+
+def test_the_assistant_answers_from_the_indexed_corpus(client, register):
+    _seed_corpus()
+    account = register()
+    convo = client.post(
+        "/api/v1/assistant/conversations", json={"title": "seeds"}, headers=account["headers"]
+    )
+    assert convo.status_code == 201, convo.text
+    conversation_id = convo.json()["id"]
+
+    asked = client.post(
+        f"/api/v1/assistant/conversations/{conversation_id}/messages",
+        json={"content": "How do I run a circuit on the Aer simulator with a seed?"},
+        headers=account["headers"],
+    )
+    assert asked.status_code == 201, asked.text
+    body = asked.json()
+
+    assert body["kind"] == "grounded"
+    assert body["generated_by"] == "extractive"
+    assert body["citations"], "a grounded answer must cite something"
+    assert all(c["kind"] == "documentation" for c in body["citations"])
+    assert body["assistant_message"]["meta"]["claims"]
+
+
+def test_an_off_topic_question_is_refused_not_answered(client, register):
+    _seed_corpus()
+    account = register()
+    conversation_id = client.post(
+        "/api/v1/assistant/conversations", json={}, headers=account["headers"]
+    ).json()["id"]
+
+    asked = client.post(
+        f"/api/v1/assistant/conversations/{conversation_id}/messages",
+        json={"content": "What is the best pizza in Tehran?"},
+        headers=account["headers"],
+    )
+    assert asked.status_code == 201
+    body = asked.json()
+
+    assert body["kind"] == "not_covered"
+    assert body["citations"] == []
+    assert body["assistant_message"]["meta"]["claims"] == []
+    assert body["assistant_message"]["content"]
+
+
+def test_the_conversation_stores_both_turns_in_order(client, register):
+    _seed_corpus()
+    account = register()
+    conversation_id = client.post(
+        "/api/v1/assistant/conversations", json={}, headers=account["headers"]
+    ).json()["id"]
+
+    client.post(
+        f"/api/v1/assistant/conversations/{conversation_id}/messages",
+        json={"content": "What does QAOA do for MaxCut?"},
+        headers=account["headers"],
+    )
+    messages = client.get(
+        f"/api/v1/assistant/conversations/{conversation_id}/messages",
+        headers=account["headers"],
+    ).json()
+
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[1]["meta"]["kind"] in {"grounded", "not_covered"}
+
+
+def test_another_tenant_cannot_read_a_conversation(client, register):
+    account_a = register()
+    account_b = register()
+    conversation_id = client.post(
+        "/api/v1/assistant/conversations", json={}, headers=account_a["headers"]
+    ).json()["id"]
+
+    stolen = client.get(
+        f"/api/v1/assistant/conversations/{conversation_id}/messages",
+        headers=account_b["headers"],
+    )
+    assert stolen.status_code == 404
+
+
+def test_a_saved_artifact_starts_unvalidated(client, register):
+    account = register()
+    conversation_id = client.post(
+        "/api/v1/assistant/conversations", json={}, headers=account["headers"]
+    ).json()["id"]
+
+    saved = client.post(
+        f"/api/v1/assistant/conversations/{conversation_id}/artifacts",
+        json={"source": "from qiskit import QuantumCircuit\n"},
+        headers=account["headers"],
+    )
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["version"] == 1
+    # Generated code is never presented as tested.
+    assert saved.json()["validation_status"] == "unvalidated"
+
+    second = client.post(
+        f"/api/v1/assistant/conversations/{conversation_id}/artifacts",
+        json={"source": "print('v2')\n"},
+        headers=account["headers"],
+    )
+    assert second.json()["version"] == 2
+
+
+def test_login_works_again_after_the_refresh_token_was_used(client, register):
+    """A reused connection keeps `app.current_tenant` set on the pooled session.
+
+    Regression: `login` was the only route that did not clear or bind the tenant,
+    so after a token refresh the same pooled connection still carried the old
+    tenant — and a login for an unknown address failed with
+    `invalid input syntax for type uuid: ""` instead of 401.
+    """
+    account = register()
+    refreshed = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": account["tokens"]["refresh_token"]}
+    )
+    assert refreshed.status_code == 200
+
+    unknown = client.post(
+        "/api/v1/auth/login", json={"email": "nobody@example.com", "password": "whatever-123"}
+    )
+    assert unknown.status_code == 401, unknown.text
+
+    again = client.post(
+        "/api/v1/auth/login",
+        json={"email": account["email"], "password": account["password"]},
+    )
+    assert again.status_code == 200, again.text

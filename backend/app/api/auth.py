@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import bind_tenant, get_session
+from app.core.database import bind_tenant, clear_context, get_session
 from app.core.security import (
     TokenError,
     create_access_token,
@@ -91,6 +91,12 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)) 
 
 @router.post("/login", response_model=TokenPair)
 def login(payload: LoginRequest, session: Session = Depends(get_session)) -> TokenPair:
+    # A pooled connection may still carry a previous request's tenant. Login runs
+    # before any tenant is known, so it must start from an empty context: reading
+    # `users` under a stale tenant would answer "invalid email or password" for an
+    # account that exists, and an unknown address could fail with a UUID cast
+    # error instead of a clean 401.
+    clear_context(session)
     email = payload.email.lower()
     # A user may exist in more than one tenant. Login resolves the tenant from
     # the account; with a single match this is unambiguous.
@@ -130,6 +136,9 @@ def refresh(payload: RefreshRequest, session: Session = Depends(get_session)) ->
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
     tenant_id = uuid.UUID(claims["tenant_id"])
+    # Start from a clean context: a pooled connection can still carry the tenant
+    # of whichever request used it last.
+    clear_context(session)
     bind_tenant(session, tenant_id)
     user = session.execute(
         select(User).where(User.id == uuid.UUID(claims["sub"]), User.tenant_id == tenant_id)

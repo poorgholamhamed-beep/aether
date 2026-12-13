@@ -188,6 +188,27 @@
     color: var(--ink-dim); font-size: 14px; max-width: 65ch;
   }
 
+  /* ----------------------------------------------------------- assistant */
+  .thread {
+    display: flex; flex-direction: column; gap: var(--s4);
+    max-height: 52vh; overflow-y: auto; padding-right: var(--s2);
+  }
+  .msg { border-left: 2px solid var(--line); padding-left: var(--s4); font-size: 14px; line-height: 1.6; }
+  .msg.user { border-left-color: var(--accent); }
+  .msg.assistant { border-left-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+  .msg-role {
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--ink-faint); margin-bottom: var(--s2); display: flex;
+    align-items: center; gap: var(--s2);
+  }
+  .claim { margin-bottom: var(--s3); }
+  .tag.cite {
+    font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 4px;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-dim);
+    white-space: nowrap;
+  }
+  .thread .skel { height: 12px; margin-bottom: var(--s2); }
+
   /* evidence hash chain */
   .chain { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; font-family: var(--mono); font-size: 12px; min-width: 0; }
   .chain .node { border: 1px solid var(--line); border-radius: var(--s2); padding: 6px 10px; background: var(--bg); }
@@ -271,6 +292,13 @@ const state = {
   busy: false,
   notice: null,
   specText: null,        // edited specification JSON
+
+  // assistant
+  conversations: [],
+  conversationId: null,
+  messages: [],
+  asking: false,
+  draft: "",
 };
 
 /* ---------------------------------------------------------------------- *
@@ -459,13 +487,16 @@ function shellView() {
       <nav aria-label="Sections">
         ${navButton("experiments", "Experiments")}
         ${navButton("new", "New experiment")}
+        ${navButton("assistant", "Assistant")}
       </nav>
       <div class="side-foot">
         <div class="who">${esc(email)}</div>
         <button class="btn ghost small" id="sign-out">Sign out</button>
       </div>
     </aside>
-    <main>${state.view === "new" ? newExperimentView() : experimentsView()}</main>
+    <main>${state.view === "new" ? newExperimentView()
+      : state.view === "assistant" ? assistantView()
+      : experimentsView()}</main>
   </div>`;
 }
 
@@ -752,6 +783,155 @@ function newExperimentView() {
  * Behaviour
  * ---------------------------------------------------------------------- */
 
+/* ----------------------------------------------------------- assistant --- */
+
+function assistantView() {
+  return `
+    <h1>Assistant</h1>
+    <p class="lede">Answers come only from the indexed documentation and your own finalized
+      evidence. Every claim carries the passage it came from — and when nothing supports an
+      answer, it says so instead of guessing.</p>
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Conversations</h2>
+          <button class="btn small" id="new-convo" ${state.busy ? "disabled" : ""}>New</button>
+        </div>
+        ${conversationsBody()}
+      </section>
+      <section class="card">
+        ${state.conversationId ? threadBody() : `<div class="empty">
+          <strong>No conversation selected</strong>
+          Start one to ask about Qiskit, QAOA, baselines or your own evidence records.
+          <div style="margin-top:var(--s4)">
+            <button class="btn primary" id="new-convo-2">Start a conversation</button>
+          </div>
+        </div>`}
+      </section>
+    </div>`;
+}
+
+function conversationsBody() {
+  if (!state.conversations.length) {
+    return `<div class="empty"><strong>Nothing yet</strong>
+      Conversations you start appear here with their message counts.</div>`;
+  }
+  return `<table>
+    <thead><tr><th>Title</th><th>Messages</th></tr></thead>
+    <tbody>${state.conversations.map((c) => `
+      <tr data-convo="${esc(c.id)}" ${state.conversationId === c.id ? 'aria-selected="true"' : ""}>
+        <td>${esc(c.title)}</td>
+        <td class="num muted">${esc(c.message_count)}</td>
+      </tr>`).join("")}
+    </tbody></table>`;
+}
+
+function threadBody() {
+  const rows = state.messages.map(messageRow).join("");
+  return `
+    <div class="card-head"><h2>Conversation</h2>
+      <span class="muted" style="font-size:12px">grounded · cited</span></div>
+    <div class="thread" id="thread">
+      ${rows || `<div class="empty"><strong>Ask the first question</strong>
+        Try “How do I run a circuit on the Aer simulator with a seed?”</div>`}
+      ${state.asking ? `<div class="msg"><div class="skel" style="width:60%"></div>
+        <div class="skel" style="width:80%"></div></div>` : ""}
+    </div>
+    <div class="field" style="margin-top:var(--s4)">
+      <label for="ask-box">Question</label>
+      <textarea id="ask-box" rows="3" placeholder="Ask about the indexed documentation or your evidence…">${esc(state.draft)}</textarea>
+      <div class="row" style="margin-top:var(--s3)">
+        <button class="btn primary" id="ask-send" ${state.asking ? "disabled" : ""}>
+          ${state.asking ? "Thinking…" : "Ask"}</button>
+      </div>
+    </div>`;
+}
+
+function messageRow(m) {
+  if (m.role === "user") {
+    return `<div class="msg user"><div class="msg-role">you</div>
+      <div>${esc(m.content)}</div></div>`;
+  }
+  const meta = m.meta || {};
+  const claims = meta.claims || [];
+  const kind = meta.kind || "grounded";
+  const body = claims.length
+    ? claims.map((c) => `<div class="claim">${esc(c.text)}
+        ${c.sources.map((s) => citeTag(s)).join(" ")}</div>`).join("")
+    : `<div>${esc(m.content)}</div>`;
+  return `<div class="msg assistant">
+    <div class="msg-role">
+      assistant ${badge(kind === "grounded" ? "grounded" : "not covered",
+        kind === "grounded" ? "ok" : "warn")}
+      <span class="muted">${esc(meta.generated_by || "")}</span>
+    </div>
+    ${body}
+    ${meta.note ? `<div class="muted" style="font-size:12px;margin-top:var(--s3)">${esc(meta.note)}</div>` : ""}
+  </div>`;
+}
+
+function citeTag(source) {
+  const label = `${source.source} · v${source.version} · §${source.ordinal}`;
+  return `<span class="tag cite" title="${esc(source.kind)}">${esc(label)}</span>`;
+}
+
+async function loadConversations() {
+  try {
+    state.conversations = await api("/assistant/conversations");
+  } catch (err) {
+    state.error = err.message;
+  }
+  render();
+}
+
+async function openConversation(id) {
+  state.conversationId = id;
+  state.messages = [];
+  render();
+  try {
+    state.messages = await api(`/assistant/conversations/${id}/messages`);
+  } catch (err) {
+    state.error = err.message;
+  }
+  render();
+}
+
+async function newConversation() {
+  state.busy = true; state.error = null; render();
+  try {
+    const created = await api("/assistant/conversations", { method: "POST", body: { title: "Untitled" } });
+    state.busy = false;
+    await loadConversations();
+    await openConversation(created.id);
+  } catch (err) {
+    state.busy = false;
+    state.error = err.message;
+    render();
+  }
+}
+
+async function askQuestion() {
+  const box = document.getElementById("ask-box");
+  if (box) state.draft = box.value;
+  const question = (state.draft || "").trim();
+  if (!question) return;
+  state.asking = true; state.error = null;
+  render();
+  try {
+    const res = await api(`/assistant/conversations/${state.conversationId}/messages`, {
+      method: "POST", body: { content: question },
+    });
+    state.draft = "";
+    state.messages.push(res.user_message, res.assistant_message);
+  } catch (err) {
+    state.error = err.message;
+  } finally {
+    state.asking = false;
+  }
+  render();
+  await loadConversations();
+}
+
 function wireAuth() {
   const form = document.getElementById("auth-form");
   const switchBtn = document.getElementById("auth-switch");
@@ -789,10 +969,11 @@ function wireAuth() {
 
 function wireShell() {
   document.querySelectorAll("[data-nav]").forEach((b) => {
-    b.onclick = () => {
+    b.onclick = async () => {
       state.view = b.dataset.nav;
       state.error = null; state.notice = null;
       render();
+      if (state.view === "assistant") await loadConversations();
     };
   });
   const out = document.getElementById("sign-out");
@@ -800,6 +981,21 @@ function wireShell() {
 
   const refresh = document.getElementById("refresh");
   if (refresh) refresh.onclick = () => loadExperiments();
+
+  document.querySelectorAll("[data-convo]").forEach((tr) => {
+    tr.onclick = () => openConversation(tr.dataset.convo);
+  });
+  const newConvo = document.getElementById("new-convo") || document.getElementById("new-convo-2");
+  if (newConvo) newConvo.onclick = () => newConversation();
+  const ask = document.getElementById("ask-send");
+  if (ask) ask.onclick = () => askQuestion();
+  const box = document.getElementById("ask-box");
+  if (box) {
+    box.oninput = () => { state.draft = box.value; };
+    box.onkeydown = (ev) => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); askQuestion(); }
+    };
+  }
 
   const goNew = document.getElementById("go-new");
   if (goNew) goNew.onclick = () => { state.view = "new"; render(); };

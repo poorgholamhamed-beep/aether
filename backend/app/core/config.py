@@ -41,9 +41,15 @@ class Settings(BaseSettings):
     refresh_token_ttl_days: int = 7
 
     # --- llm / rag ------------------------------------------------------- #
+    # Optional. With no key the assistant still answers, by quoting retrieved
+    # passages instead of generating prose (see app/services/assistant.py).
     llm_api_key: str | None = None
     llm_model: str = "gpt-4o-mini"
+    # Retrieval is lexical (BM25) by default: no model download, no embedding
+    # drift, and a score that can be asserted in a test. The vector column and
+    # this model name are kept for a pgvector deployment.
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    use_vector_retrieval: bool = False
 
     # --- sandbox --------------------------------------------------------- #
     sandbox_image: str = "aether-sandbox:latest"

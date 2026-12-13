@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api import auth, evidence, experiments, settings as settings_api
+from app.api import assistant, auth, evidence, experiments, settings as settings_api
 from app.core.config import settings
 from app.core.database import engine
 from app.schemas import HealthOut
@@ -52,6 +52,7 @@ def create_app() -> FastAPI:
     prefix = settings.api_prefix
     app.include_router(auth.router, prefix=prefix)
     app.include_router(experiments.router, prefix=prefix)
+    app.include_router(assistant.router, prefix=prefix)
     app.include_router(evidence.router, prefix=prefix)
     app.include_router(settings_api.router, prefix=prefix)
 
