@@ -151,6 +151,13 @@ def submit_experiment(
     principal: Principal = Depends(require_researcher),
     session: Session = Depends(get_session),
 ) -> SubmitResponse:
+    # Bind inside a transaction that is certainly open. The runner commits partway
+    # through this request, which ends the transaction `SET LOCAL` was scoped to;
+    # if the bind ran outside one, the commit would close the implicit transaction
+    # and every later statement would run with no tenant at all -- RLS then hides
+    # the row from its own request, and the quantum job silently never runs.
+    if not session.in_transaction():
+        session.begin()
     bind_tenant(session, principal.tenant_id)
     experiment = _get_owned(session, experiment_id, principal)
 
@@ -277,7 +284,7 @@ def submit_experiment(
             try:
                 from app.worker import enqueue
 
-                enqueue(Redis.from_url(settings.redis_url), job_id)
+                enqueue(Redis.from_url(settings.redis_url), job_id, principal.tenant_id)
                 detail = "approved: quantum job queued"
             except Exception as exc:
                 logger.warning("could not enqueue job %s: %s", job_id, exc)

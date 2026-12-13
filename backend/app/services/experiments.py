@@ -30,6 +30,20 @@ def _float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _as_estimate(raw: Any) -> dict[str, Any] | None:
+    """Normalise an estimate that may be a bare number or a tagged object.
+
+    A spec written by hand, or by a client that only knows the number, carries
+    ``"quality_estimate": 0.9``. The engine needs a ``provenance`` tag, so a bare
+    number is wrapped here as ``estimated`` -- the weakest tag, which is the honest
+    reading of a figure nobody measured. Before this, a bare number reached the
+    engine and raised ``TypeError: 'float' object is not subscriptable`` on submit.
+    """
+    if raw is None or isinstance(raw, dict):
+        return raw
+    return {"value": raw, "provenance": "estimated"}
+
+
 def build_evaluation(
     spec: dict[str, Any], baseline_result: dict[str, Any]
 ) -> de.Evaluation:
@@ -90,9 +104,9 @@ def build_evaluation(
     if not constraints:
         constraints = list(PLATFORM_DEFAULT_CONSTRAINTS)
 
-    cost = candidate_spec.get("cost_estimate")
-    runtime = candidate_spec.get("runtime_estimate")
-    quality = candidate_spec.get("quality_estimate")
+    cost = _as_estimate(candidate_spec.get("cost_estimate"))
+    runtime = _as_estimate(candidate_spec.get("runtime_estimate"))
+    quality = _as_estimate(candidate_spec.get("quality_estimate"))
 
     return de.Evaluation(
         candidate=candidate,

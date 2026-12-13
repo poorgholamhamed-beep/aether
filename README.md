@@ -33,6 +33,7 @@ aether/
 ├── demo.py                       # end-to-end decision + evidence record
 ├── docs/
 │   ├── LIMITATIONS.md            # what this build does not do, and why
+│   ├── docker.md                 # the container stack, and what it proved
 │   ├── validation.md             # the three MVP gates and their tests
 │   └── local-postgres.md         # local setup and the defects it exposed
 ├── frontend/index.html           # single file, no build step

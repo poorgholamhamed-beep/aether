@@ -52,6 +52,10 @@ services:
       DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+      # Queue mode: the worker container consumes the approved job. Inline
+      # execution is the default so the API also works with no Redis, but a
+      # worker sitting beside it would then never receive anything.
+      RUN_JOBS_INLINE: "false"
     ports:
       - "8000:8000"
     depends_on:
@@ -76,7 +80,10 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    command: rq worker aether --url redis://redis:6379/0
+    # `python -m app.worker`, not `rq worker`: the module binds the tenant on the
+    # session before running the job. An `rq worker` subprocess would run the
+    # function with no tenant context, and RLS would hide the job from itself.
+    command: python -m app.worker
     volumes:
       - ./backend:/app
 

@@ -26,25 +26,39 @@ logger = logging.getLogger("aether.worker")
 QUEUE_NAME = "aether-quantum"
 
 
-def execute_quantum_job(job_id: str) -> dict:
-    """RQ entry point. Takes the id, not the object, so a retry re-reads state."""
+def execute_quantum_job(job_id: str, tenant_id: str) -> dict:
+    """RQ entry point.
+
+    The tenant travels with the job as an argument rather than being looked up:
+    a worker session starts with no context bound, and with no context RLS hides
+    every tenant's rows -- including the rows needed to discover the tenant. The
+    caller that queued the job knows it, so it is passed and bound before the row
+    is read. It is an id, not a credential: the row is still filtered by RLS once
+    bound, so a wrong tenant finds nothing and fails loudly.
+    """
     session = SessionLocal()
     try:
+        bind_tenant(session, tenant_id)
         job = session.get(Job, uuid.UUID(job_id))
         if job is None:
-            raise RuntimeError(f"job {job_id} does not exist")
-        bind_tenant(session, job.tenant_id)
+            raise RuntimeError(f"job {job_id} does not exist for tenant {tenant_id}")
         return run_quantum_job(session, job.id)
     finally:
         session.close()
 
 
-def enqueue(redis: Redis, job_id: uuid.UUID) -> str:
-    """Push an approved job onto the queue and record the RQ id on the job row."""
+def enqueue(redis: Redis, job_id: uuid.UUID, tenant_id: uuid.UUID | str) -> str:
+    """Push an approved job onto the queue and record the RQ id on the job row.
+
+    The tenant is required, not derived: see ``execute_quantum_job``.
+    """
     queue = Queue(QUEUE_NAME, connection=redis)
-    rq_job = queue.enqueue(execute_quantum_job, str(job_id), job_timeout=600)
+    rq_job = queue.enqueue(
+        execute_quantum_job, str(job_id), str(tenant_id), job_timeout=600
+    )
     session = SessionLocal()
     try:
+        bind_tenant(session, tenant_id)
         job = session.get(Job, job_id)
         if job is not None and job.type == JobType.QUANTUM:
             # Only the RQ id is recorded: the job row stays QUEUED until the worker

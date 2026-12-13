@@ -10,3 +10,7 @@ bcrypt>=4.1
 PyJWT>=2.8
 redis>=5.0
 rq>=1.16
+# The simulator. Without these the image builds and the API starts, but
+# every quantum run fails at import time.
+qiskit>=1.0
+qiskit-aer>=0.15
