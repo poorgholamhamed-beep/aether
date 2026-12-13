@@ -7,12 +7,15 @@ so a REJECTED or INCONCLUSIVE decision has no path to execution.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
+from redis import Redis
 
 from app.api.deps import Principal, require_researcher
 from app.core.config import settings
@@ -34,6 +37,7 @@ from app.schemas import (
     SubmitResponse,
 )
 from app.services import baseline as baseline_service
+from app.services.runner import JobRefused, run_quantum_job
 from app.services import decision_engine
 from app.services.decision_engine import (
     DecisionNotApproved,
@@ -41,6 +45,8 @@ from app.services.decision_engine import (
     require_approval,
 )
 from app.services.experiments import build_evaluation, instance_hash
+
+logger = logging.getLogger("aether.api")
 
 router = APIRouter(prefix="/experiments", tags=["experiments"])
 
@@ -242,6 +248,41 @@ def submit_experiment(
         )
     )
     session.commit()
+
+    # -- run the approved quantum job ---------------------------------------- #
+    # Phase 4 runs it inline; the RQ worker (app/worker.py) picks up the same job
+    # row when a queue is configured. The approval is re-checked inside the runner,
+    # so this call cannot widen the contract.
+    if job_id is not None:
+        if settings.run_jobs_inline:
+            bind_tenant(session, principal.tenant_id)
+            try:
+                outcome = run_quantum_job(session, job_id)
+            except JobRefused as exc:  # pragma: no cover - contract guard
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except Exception as exc:
+                # The job row and experiment already record the failure; the client
+                # still gets the submitted experiment so it can inspect the evidence.
+                detail = f"approved, but the quantum run failed: {type(exc).__name__}"
+            else:
+                detail = f"finalized: verdict {outcome['verdict']}"
+            # The runner commits, which ends the transaction the tenant context was
+            # scoped to; re-bind before reading the row back.
+            bind_tenant(session, principal.tenant_id)
+            session.refresh(experiment)
+        else:
+            # Queue mode: the job row is already QUEUED and the worker will run it.
+            # If Redis is unreachable the job simply stays queued rather than the
+            # submission failing — the approval is durable, the delivery is not.
+            try:
+                from app.worker import enqueue
+
+                enqueue(Redis.from_url(settings.redis_url), job_id)
+                detail = "approved: quantum job queued"
+            except Exception as exc:
+                logger.warning("could not enqueue job %s: %s", job_id, exc)
+                detail = "approved: quantum job queued (queue unreachable, not delivered)"
+
     return SubmitResponse(
         experiment_id=experiment.id,
         status=experiment.status,

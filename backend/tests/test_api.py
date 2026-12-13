@@ -217,14 +217,21 @@ def test_approved_candidate_queues_exactly_one_quantum_job(client, register):
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["status"] == "DECIDED"
+    # The approved job runs inline, so the experiment is finalized by the time the
+    # response comes back.
+    assert body["status"] == "FINALIZED"
     assert body["job_id"] is not None
 
     jobs = client.get(
         f"/api/v1/experiments/{created['id']}/jobs", headers=account["headers"]
     ).json()
     assert [j["type"] for j in jobs] == ["classical", "quantum"]
-    assert jobs[1]["status"] == "QUEUED"
+    assert jobs[1]["status"] == "SUCCEEDED"
+    # The quantum job exists only because a decision approved it.
+    decision = client.get(
+        f"/api/v1/experiments/{created['id']}/decision", headers=account["headers"]
+    ).json()
+    assert decision["outcome"] == "APPROVED"
 
 
 def test_rejected_candidate_queues_no_quantum_job(client, register):
@@ -342,3 +349,141 @@ def test_policy_upsert_requires_admin(client, register):
     )
     assert response.status_code == 200
     assert response.json()["code"] == "MAX_COST"
+
+
+# --------------------------------------------------------------------------- #
+# The approved run: from submission to a finalized evidence record
+# --------------------------------------------------------------------------- #
+
+
+def _approvable_spec() -> dict:
+    """A specification the decision engine approves.
+
+    The estimates are supplied deliberately: with no pilot and no recorded prior,
+    the engine returns INCONCLUSIVE by design, so an approval test has to hand it
+    the evidence an approval is based on.
+    """
+    return {
+        "problem": {
+            "problem_class": "maxcut",
+            "n_nodes": 5,
+            "edges": [[0, 1, 1.0], [1, 2, 1.0], [2, 3, 1.0], [3, 4, 1.0], [4, 0, 1.0]],
+        },
+        "candidate": {
+            "qubits": 5,
+            "depth": 2,
+            "shots": 512,
+            "backend": "aer_simulator",
+            "seed": 11,
+            "cost_estimate": {"value": 0.0, "provenance": "estimated"},
+            "runtime_estimate": {"value": 0.5, "provenance": "estimated"},
+            "quality_estimate": {
+                "value": 1.02,
+                "provenance": "estimated",
+                "ci95": [1.01, 1.03],
+            },
+        },
+    }
+
+
+def test_an_approved_experiment_runs_and_finalizes_its_evidence(client, register):
+    account = register()
+    created = client.post(
+        "/api/v1/experiments",
+        json={"name": "pentagon", "specification": _approvable_spec()},
+        headers=account["headers"],
+    )
+    assert created.status_code == 201
+    experiment_id = created.json()["id"]
+
+    submitted = client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=account["headers"]
+    )
+    assert submitted.status_code == 200
+    body = submitted.json()
+    assert body["job_id"] is not None
+    assert body["status"] == "FINALIZED"
+    assert body["detail"].startswith("finalized")
+
+    evidence = client.get(
+        f"/api/v1/experiments/{experiment_id}/evidence", headers=account["headers"]
+    )
+    assert evidence.status_code == 200
+    records = evidence.json()
+    assert len(records) == 1
+    record = records[0]
+    assert record["status"] == "FINALIZED"
+    assert record["content_hash"].startswith("sha256:")
+    assert record["manifest_hash"].startswith("sha256:")
+
+    sections = record["manifest"]["sections"]
+    assert sections["comparison"]["verdict"] in {
+        "parity",
+        "classical_better",
+        "quantum_better_beyond_noise",
+    }
+    assert sections["quantum_run"]["provenance"] == "measured"
+    assert sections["environment"]["qiskit_version"] != "unavailable"
+
+
+def test_the_finalized_evidence_verifies(client, register):
+    account = register()
+    created = client.post(
+        "/api/v1/experiments",
+        json={"name": "pentagon", "specification": _approvable_spec()},
+        headers=account["headers"],
+    )
+    experiment_id = created.json()["id"]
+    client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=account["headers"]
+    )
+
+    verified = client.get(
+        f"/api/v1/experiments/{experiment_id}/evidence/verify", headers=account["headers"]
+    )
+    assert verified.status_code == 200
+    assert verified.json()["verified"] is True
+    assert verified.json()["records_checked"] == 1
+
+
+def test_a_finalized_experiment_cannot_be_submitted_again(client, register):
+    account = register()
+    created = client.post(
+        "/api/v1/experiments",
+        json={"name": "pentagon", "specification": _approvable_spec()},
+        headers=account["headers"],
+    )
+    experiment_id = created.json()["id"]
+    client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=account["headers"]
+    )
+
+    again = client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=account["headers"]
+    )
+    assert again.status_code == 409
+
+
+def test_an_inconclusive_experiment_never_reaches_the_simulator(client, register):
+    """No pilot, no prior: the engine defers, and nothing is measured."""
+    account = register()
+
+    spec = _approvable_spec()
+    del spec["candidate"]["quality_estimate"]
+
+    created = client.post(
+        "/api/v1/experiments",
+        json={"name": "no-pilot", "specification": spec},
+        headers=account["headers"],
+    )
+    experiment_id = created.json()["id"]
+    submitted = client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=account["headers"]
+    ).json()
+
+    assert submitted["job_id"] is None
+    assert submitted["status"] == "DECIDED"
+    evidence = client.get(
+        f"/api/v1/experiments/{experiment_id}/evidence", headers=account["headers"]
+    ).json()
+    assert evidence == []

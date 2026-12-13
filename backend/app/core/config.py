@@ -26,6 +26,10 @@ class Settings(BaseSettings):
 
     # --- redis / rq ------------------------------------------------------ #
     redis_url: str = "redis://localhost:6379/0"
+    # When false, an approved quantum job stays QUEUED for `python -m app.worker`
+    # to pick up. When true it runs inside the request, which is what makes the
+    # API usable with no Redis at all.
+    run_jobs_inline: bool = True
 
     # --- auth ------------------------------------------------------------ #
     jwt_secret: str = Field(

@@ -133,9 +133,67 @@ def build_evaluation(
     )
 
 
+def comparison_quality(baseline: dict[str, Any], measurement: dict[str, Any]) -> de.Estimate:
+    """Score a measured quantum run against the classical baseline.
+
+    The result is expressed as a **ratio to the baseline**, which is what the
+    platform's quality constraints are written against: 1.0 means "as good as the
+    classical baseline", 1.02 means "2% better".
+
+    The point estimate is the *best measured cut*, because a quantum run is
+    credited with its best observed sample rather than its average one. The
+    interval is that estimate plus or minus the measured uncertainty, expressed in
+    cut units, so it narrows as shots increase instead of being asserted.
+
+    An interval whose lower bound exceeds 1.0 would mean the candidate beat the
+    exact optimum. For MaxCut that is impossible, so it is a defect and is raised
+    rather than clamped into a flattering range.
+    """
+    baseline_cut = _float(baseline.get("cut_value"))
+    if baseline_cut <= 0.0:
+        raise ValueError(
+            "baseline cut value is zero or missing; a ratio to it is undefined"
+        )
+
+    best = _float(measurement.get("cut_value"))
+    best_ratio = best / baseline_cut
+    if best_ratio > 1.0 + 1e-9:
+        raise ValueError(
+            f"measured cut {best} exceeds the exact baseline {baseline_cut}: "
+            "a MaxCut result cannot beat the optimum"
+        )
+
+    # `ci95` bounds the probability of sampling the best observed assignment, so
+    # the *width* of the interval scales with the optimal cut. It is centred on the
+    # measured best cut, not multiplied by it: a hit rate of 0.3 does not mean the
+    # candidate scores 30% of the optimum, it means it reaches the optimum 30% of
+    # the time. The lower bound can never exceed what was actually produced, and
+    # the upper bound can never exceed the optimum.
+    low, high = measurement.get("ci95") or (0.0, 1.0)
+    low, high = _float(low, 0.0), _float(high, 1.0)
+    half_width = max(high - low, 0.0) / 2.0 * baseline_cut
+    lower = max(best - half_width, 0.0) / baseline_cut
+    upper = min(best + half_width, baseline_cut) / baseline_cut
+
+    return de.Estimate(
+        value=best_ratio,
+        provenance=de.Provenance.MEASURED,
+        ci95=(min(lower, best_ratio), max(upper, best_ratio)),
+        method="best_shot_vs_exact_baseline",
+        shots=measurement.get("shots"),
+        seed=measurement.get("seed"),
+    )
+
+
 def specification_fingerprint(spec: dict[str, Any]) -> str:
     """Hash of the stored specification, for the evidence manifest."""
     return digest(spec)
 
 
-__all__ = ["build_evaluation", "canonical_json", "instance_hash", "specification_fingerprint"]
+__all__ = [
+    "build_evaluation",
+    "canonical_json",
+    "comparison_quality",
+    "instance_hash",
+    "specification_fingerprint",
+]
