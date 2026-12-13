@@ -79,6 +79,8 @@ def upsert_policy(
         existing.is_hard = payload.is_hard
 
     session.commit()
+    # SET LOCAL is transaction-scoped: re-bind before reading again.
+    bind_tenant(session, principal.tenant_id)
     session.refresh(existing)
     return existing
 

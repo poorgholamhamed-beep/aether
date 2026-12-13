@@ -40,15 +40,21 @@ def app():
 
     from app.models import Base
 
+    from tests.db_bootstrap import (
+        apply_constraints,
+        apply_policies,
+        apply_vector_schema,
+        try_enable_vector,
+    )
+
     engine = create_engine(TEST_DATABASE_URL, future=True)
+    try_enable_vector(engine)
     with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         Base.metadata.drop_all(conn)
         Base.metadata.create_all(conn)
 
     # Recreate the policies and triggers that the migration owns.
-    from tests.db_bootstrap import apply_constraints, apply_policies
-
+    apply_vector_schema(engine)
     apply_policies(engine)
     apply_constraints(engine)
 

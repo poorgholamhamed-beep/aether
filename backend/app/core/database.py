@@ -37,6 +37,12 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 APP_ROLE = "aether_app"
 
 
+# A sentinel that is valid UUID syntax but matches no row. Clearing the context to
+# '' would make the RLS policy's ``::uuid`` cast raise; the sentinel fails closed
+# without erroring, so a cleared context behaves exactly like a missing one.
+NO_TENANT = "00000000-0000-0000-0000-000000000000"
+
+
 def bind_tenant(session: Session, tenant_id: uuid.UUID | str) -> None:
     """Bind the tenant for the current transaction.
 
@@ -57,13 +63,20 @@ def bind_user(session: Session, user_id: uuid.UUID | str) -> None:
 
 
 def clear_context(session: Session) -> None:
-    session.execute(text("SELECT set_config('app.current_tenant', '', true)"))
-    session.execute(text("SELECT set_config('app.current_user', '', true)"))
+    """Drop the tenant context without leaving an invalid UUID behind."""
+    session.execute(
+        text("SELECT set_config('app.current_tenant', :tid, true)"), {"tid": NO_TENANT}
+    )
+    session.execute(
+        text("SELECT set_config('app.current_user', :uid, true)"), {"uid": NO_TENANT}
+    )
 
 
 def current_tenant(session: Session) -> str | None:
     value = session.execute(text("SELECT current_setting('app.current_tenant', true)")).scalar()
-    return value or None
+    if not value or value == NO_TENANT:
+        return None
+    return value
 
 
 @contextmanager
@@ -90,3 +103,17 @@ def get_session() -> Iterator[Session]:
         yield session
     finally:
         session.close()
+
+
+__all__ = [
+    "APP_ROLE",
+    "NO_TENANT",
+    "SessionLocal",
+    "bind_tenant",
+    "bind_user",
+    "clear_context",
+    "current_tenant",
+    "engine",
+    "get_session",
+    "tenant_session",
+]

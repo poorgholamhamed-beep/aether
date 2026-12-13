@@ -89,6 +89,9 @@ def create_experiment(
         )
     )
     session.commit()
+    # Re-bind: `SET LOCAL` is transaction-scoped, so after a commit the tenant
+    # context is gone and any further read would be denied by RLS.
+    bind_tenant(session, principal.tenant_id)
     session.refresh(experiment)
     return experiment
 

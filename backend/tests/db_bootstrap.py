@@ -53,8 +53,17 @@ $$ LANGUAGE plpgsql
 """
 
 
+_TENANT_HAS_USERS = """
+CREATE OR REPLACE FUNCTION tenant_has_users(p_tenant uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+    SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = p_tenant)
+$$
+"""
+
+
 def apply_policies(engine: Engine) -> None:
     with engine.begin() as conn:
+        conn.execute(text(_TENANT_HAS_USERS))
         for table in TENANT_SCOPED:
             conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
             conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
@@ -78,7 +87,9 @@ def apply_policies(engine: Engine) -> None:
                 USING (tenant_id = current_setting('app.current_tenant', true)::uuid)
                 WITH CHECK (
                     tenant_id = current_setting('app.current_tenant', true)::uuid
-                    OR NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.tenant_id = users.tenant_id)
+                    -- A SECURITY DEFINER function: a subquery on `users` inside a
+                    -- policy on `users` recurses infinitely.
+                    OR NOT tenant_has_users(tenant_id)
                 )
                 """
             )
@@ -94,7 +105,7 @@ def apply_policies(engine: Engine) -> None:
             text(
                 """
                 CREATE TRIGGER evidence_records_immutable_trigger
-                BEFORE UPDATE OR DELETE ON evidence_records
+                BEFORE INSERT OR UPDATE OR DELETE ON evidence_records
                 FOR EACH ROW EXECUTE FUNCTION evidence_records_immutable()
                 """
             )
@@ -115,11 +126,8 @@ def apply_policies(engine: Engine) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Constraints that the migration declares inline
+# Constraints the migration declares inline
 # --------------------------------------------------------------------------- #
-# ``Base.metadata.create_all`` only emits CHECK constraints that SQLAlchemy can
-# express portably; these are added explicitly so the integration tests exercise
-# the same guards production has.
 
 _CHECKS: tuple[tuple[str, str, str], ...] = (
     ("jobs", "ck_jobs_type", "type in ('classical','quantum')"),
@@ -139,11 +147,7 @@ _CHECKS: tuple[tuple[str, str, str], ...] = (
         "status in ('DRAFT','SUBMITTED','BASELINE_RUNNING','BASELINE_DONE','DECIDED',"
         "'QUANTUM_RUNNING','COMPARED','FINALIZED','FAILED')",
     ),
-    (
-        "decisions",
-        "ck_decisions_outcome",
-        "outcome in ('APPROVED','REJECTED','INCONCLUSIVE')",
-    ),
+    ("decisions", "ck_decisions_outcome", "outcome in ('APPROVED','REJECTED','INCONCLUSIVE')"),
     ("evidence_records", "ck_evidence_status", "status in ('DRAFT','FINALIZED')"),
     ("users", "ck_users_role", "role in ('owner','admin','researcher','viewer')"),
 )
@@ -156,3 +160,109 @@ def apply_constraints(engine: Engine) -> None:
             conn.execute(
                 text(f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({expression})")
             )
+
+
+# --------------------------------------------------------------------------- #
+# documentation_chunks: pgvector column and index
+# --------------------------------------------------------------------------- #
+# Declared outside the ORM models so the application has no hard dependency on the
+# vector type being importable at model-import time.
+
+_DOCUMENTATION_TABLE = """
+CREATE TABLE IF NOT EXISTS documentation_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
+    source VARCHAR(300) NOT NULL,
+    version VARCHAR(64) NOT NULL,
+    ordinal INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    embedding vector(384),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)
+"""
+
+
+def try_enable_vector(engine: Engine) -> bool:
+    """Best-effort ``CREATE EXTENSION vector``; False when unavailable."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        return True
+    except Exception:
+        return False
+
+
+def apply_vector_schema(engine: Engine) -> None:
+    """Create the RAG table. Degrades to TEXT when pgvector is not installed.
+
+    The decision and evidence paths never touch this table, so a database without
+    pgvector must still be able to run the whole suite.
+    """
+    has_vector = try_enable_vector(engine)
+    with engine.begin() as conn:
+        if not has_vector:
+            conn.execute(text("DROP TABLE IF EXISTS documentation_chunks"))
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE documentation_chunks (
+                        id BIGSERIAL PRIMARY KEY,
+                        tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
+                        source VARCHAR(300) NOT NULL,
+                        version VARCHAR(64) NOT NULL,
+                        ordinal INTEGER NOT NULL DEFAULT 0,
+                        content TEXT NOT NULL,
+                        embedding TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                    )
+                    """
+                )
+            )
+            return
+        conn.execute(text("DROP TABLE IF EXISTS documentation_chunks"))
+        conn.execute(text(_DOCUMENTATION_TABLE))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_documentation_source_version "
+                "ON documentation_chunks (source, version)"
+            )
+        )
+        conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_documentation_tenant ON documentation_chunks (tenant_id)")
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_documentation_embedding "
+                "ON documentation_chunks USING hnsw (embedding vector_cosine_ops)"
+            )
+        )
+        conn.execute(text("ALTER TABLE documentation_chunks ENABLE ROW LEVEL SECURITY"))
+        conn.execute(text("ALTER TABLE documentation_chunks FORCE ROW LEVEL SECURITY"))
+        conn.execute(
+            text("DROP POLICY IF EXISTS documentation_chunks_read ON documentation_chunks")
+        )
+        conn.execute(
+            text(
+                """
+                CREATE POLICY documentation_chunks_read ON documentation_chunks FOR SELECT
+                USING (
+                    tenant_id IS NULL
+                    OR tenant_id = current_setting('app.current_tenant', true)::uuid
+                )
+                """
+            )
+        )
+        conn.execute(
+            text("DROP POLICY IF EXISTS documentation_chunks_write ON documentation_chunks")
+        )
+        conn.execute(
+            text(
+                """
+                CREATE POLICY documentation_chunks_write ON documentation_chunks FOR INSERT
+                WITH CHECK (
+                    tenant_id IS NULL
+                    OR tenant_id = current_setting('app.current_tenant', true)::uuid
+                )
+                """
+            )
+        )

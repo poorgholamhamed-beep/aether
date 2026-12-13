@@ -39,8 +39,26 @@ TENANT_SCOPED = (
 )
 
 
+def _vector_available() -> bool:
+    """pgvector is optional for the MVP: nothing in the decision or evidence path
+    uses it. When it is missing, the RAG table falls back to a TEXT column so the
+    schema still builds; embeddings then live outside the database until the
+    extension is installed."""
+    bind = op.get_bind()
+    row = bind.execute(
+        sa.text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")
+    ).first()
+    if row is None:
+        return False
+    try:
+        bind.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
+        return True
+    except Exception:
+        return False
+
+
 def upgrade() -> None:
-    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    has_vector = _vector_available()
 
     # ------------------------------------------------------------------ #
     # tenants
@@ -320,8 +338,9 @@ def upgrade() -> None:
     # ------------------------------------------------------------------ #
     # documentation_chunks (RAG)
     # ------------------------------------------------------------------ #
+    embedding_type = "vector(384)" if has_vector else "TEXT"
     op.execute(
-        """
+        f"""
         CREATE TABLE documentation_chunks (
             id BIGSERIAL PRIMARY KEY,
             tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
@@ -329,7 +348,7 @@ def upgrade() -> None:
             version VARCHAR(64) NOT NULL,
             ordinal INTEGER NOT NULL DEFAULT 0,
             content TEXT NOT NULL,
-            embedding vector(384),
+            embedding {embedding_type},
             created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )
         """
@@ -338,10 +357,11 @@ def upgrade() -> None:
         "CREATE INDEX ix_documentation_source_version ON documentation_chunks (source, version)"
     )
     op.execute("CREATE INDEX ix_documentation_tenant ON documentation_chunks (tenant_id)")
-    op.execute(
-        "CREATE INDEX ix_documentation_embedding ON documentation_chunks "
-        "USING hnsw (embedding vector_cosine_ops)"
-    )
+    if has_vector:
+        op.execute(
+            "CREATE INDEX ix_documentation_embedding ON documentation_chunks "
+            "USING hnsw (embedding vector_cosine_ops)"
+        )
 
     # ------------------------------------------------------------------ #
     # policies
@@ -407,6 +427,14 @@ def upgrade() -> None:
 
     # users: registration inserts the first row of a brand-new tenant, so the
     # write policy also allows rows whose tenant has no other users yet.
+    op.execute(
+        """
+        CREATE OR REPLACE FUNCTION tenant_has_users(p_tenant uuid) RETURNS boolean
+        LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+            SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = p_tenant)
+        $$
+        """
+    )
     op.execute("DROP POLICY users_tenant_isolation ON users")
     op.execute(
         """
@@ -414,7 +442,9 @@ def upgrade() -> None:
         USING (tenant_id = current_setting('app.current_tenant', true)::uuid)
         WITH CHECK (
             tenant_id = current_setting('app.current_tenant', true)::uuid
-            OR NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.tenant_id = users.tenant_id)
+            -- SECURITY DEFINER: a subquery on `users` inside a policy on `users`
+            -- recurses infinitely ("infinite recursion detected in policy").
+            OR NOT tenant_has_users(tenant_id)
         )
         """
     )
@@ -475,7 +505,7 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE TRIGGER evidence_records_immutable_trigger
-        BEFORE UPDATE OR DELETE ON evidence_records
+        BEFORE INSERT OR UPDATE OR DELETE ON evidence_records
         FOR EACH ROW EXECUTE FUNCTION evidence_records_immutable()
         """
     )
