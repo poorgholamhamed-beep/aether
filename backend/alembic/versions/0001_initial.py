@@ -425,6 +425,12 @@ def upgrade() -> None:
             """
         )
 
+    # audit_log has a tenant_id but no read policy on purpose: nothing returns
+    # audit rows to a tenant in the MVP, and enabling RLS without a policy would
+    # hide the rows from the service layer that writes them. It is append-only by
+    # trigger, so a tenant cannot alter another tenant's trail. A read policy is
+    # owed before any endpoint exposes audit rows — see docs/LIMITATIONS.md.
+
     # users: registration inserts the first row of a brand-new tenant, so the
     # write policy also allows rows whose tenant has no other users yet.
     op.execute(

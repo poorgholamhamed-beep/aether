@@ -1,0 +1,53 @@
+# Phase 6 — Validation
+
+`PROJECT.md` §16 makes three properties the gate on the MVP:
+
+> Cross-tenant access blocked, rejected jobs never execute, evidence is immutable.
+
+`backend/tests/test_validation.py` asserts each of them as a property, names the
+spec clause it defends, and is run together with the rest of the suite:
+
+```sh
+cd backend
+AETHER_TEST_DATABASE_URL="postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test" \
+  ../.venv/Scripts/python.exe -m pytest -q
+```
+
+Without `AETHER_TEST_DATABASE_URL` the database-backed tests skip and the rest
+still run, so the suite is useful on a machine with no PostgreSQL.
+
+## What each gate covers
+
+| Gate | Tests | What would have to break |
+|---|---|---|
+| **Cross-tenant access blocked** | reads return nothing for the tenant; **every** table with a `tenant_id` is swept, read from the catalogue rather than a hard-coded list; every such table must have RLS enabled; the API returns 404 for another tenant's experiment | a new tenant-scoped table shipped without a policy; RLS enabled but not forced; a route that forgets to bind the tenant |
+| **Rejected jobs never execute** | eight rejection paths (qubits, depth, shots ×2, cost, runtime, quality, ineligible backend) each assert `may_queue_quantum_job is False` and that `require_approval` raises; the database `CHECK` refuses a quantum job with no approval; an end-to-end submission of an over-limit candidate leaves no quantum job behind | the application guard being bypassed by a bug — the `CHECK` and the trigger still hold |
+| **Evidence is immutable** | a finalized record cannot be updated or deleted; a record cannot be created already `FINALIZED` without both hashes; decisions are append-only | the immutability trigger being dropped or narrowed to `UPDATE OR DELETE` |
+
+Beyond the three gates the file checks the constraint matrix in both directions
+(every hard constraint can reject **and** can pass), that soft constraints never
+reject on their own, that the platform ceilings are the documented numbers, that
+evaluation is deterministic and order-independent, and that beating an exact
+baseline is reported as an integrity violation rather than a result.
+
+## Why the schema is rebuilt here
+
+`test_validation.py` drops and recreates the schema in its own module-scoped
+fixture instead of reusing the one in `test_rls.py`. Two modules sharing one
+module-scoped schema race when they run in either order, and a safety suite whose
+result depends on test ordering is worth nothing.
+
+## Current result
+
+```
+208 passed
+```
+
+Run against PostgreSQL 16 on `localhost:5433`. The same suite reports the
+database-backed tests as skipped when `AETHER_TEST_DATABASE_URL` is unset.
+
+## What is not covered
+
+See `docs/LIMITATIONS.md`. The largest gap is the missing sandbox: there is no
+test asserting that generated code runs under a network-denied, capability-dropped
+container, because no such container exists in this build.

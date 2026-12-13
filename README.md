@@ -12,13 +12,16 @@ every finished experiment produces an immutable, hashed evidence record.
 
 | Phase | Status |
 |---|---|
-| **0 — Decision & evidence contract** | Done. Design note, pure modules, 62 tests |
-| **1 — Foundation: auth, tenancy, schema, Compose** | Done and verified against PostgreSQL 16. API, models, migration with RLS, 126 tests |
-| 2 — AI assistant with RAG | Not started |
-| 3 — Controlled execution sandbox + Aer adapter | Not started |
-| 4 — Experiment pipeline (RQ workers) | Partly: baseline runs inline, quantum job is queued but no worker consumes it |
-| 5 — Evidence finalization + UI | Not started |
-| 6 — Validation suite | Partly: isolation and no-bypass tests exist |
+| **0 — Decision & evidence contract** | Done. Design note, pure modules |
+| **1 — Foundation: auth, tenancy, schema** | Done and verified against PostgreSQL 16 |
+| **2 — AI assistant with RAG** | Done. BM25 retrieval over a seeded Qiskit corpus, answers that cite every claim and refuse when unsupported, conversation storage, versioned code artifacts |
+| 3 — Controlled execution sandbox + Aer adapter | **Half.** The Aer adapter is done and a hardware backend is refused rather than simulated; the sandbox does not exist, so no generated code can be executed |
+| **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
+| **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
+| **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
+
+208 tests pass against PostgreSQL 16. See `docs/validation.md` for what each
+gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
 ## Layout
 
@@ -28,6 +31,11 @@ aether/
 ├── docker-compose.yml            # postgres(pgvector) + redis + migrate + backend + worker
 ├── infra/init/01_app_role.sql    # the non-owner role RLS depends on
 ├── demo.py                       # end-to-end decision + evidence record
+├── docs/
+│   ├── LIMITATIONS.md            # what this build does not do, and why
+│   ├── validation.md             # the three MVP gates and their tests
+│   └── local-postgres.md         # local setup and the defects it exposed
+├── frontend/index.html           # single file, no build step
 └── backend/
     ├── alembic/versions/0001_initial.py   # schema, RLS, immutability triggers
     ├── app/
@@ -35,8 +43,9 @@ aether/
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
-    │   └── services/     # decision_engine, evidence, baseline, experiments, policies
-    └── tests/            # 85 unit + 41 integration (RLS, triggers, API)
+    │   ├── seed/         # the shared documentation corpus
+    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum
+    └── tests/            # 208 tests: unit, integration, isolation, validation
 ```
 
 ## Run it
@@ -107,18 +116,22 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 
 ## Known gaps (deliberate, tracked)
 
-- **No RQ worker yet.** An approved quantum job is queued and visible via
-  `/experiments/{id}/jobs`, but nothing consumes it. That is Phase 4.
-- **Baseline runs inline** on submit. It is fast for ≤16 vertices; it moves to RQ
-  with the rest of the pipeline.
+- **No sandbox.** Generated code is stored `unvalidated` and never executed. This
+  is the largest gap in the build; see `docs/LIMITATIONS.md` §1.
+- **No RQ worker running.** Jobs execute inline by default
+  (`run_jobs_inline = true`) so the API works with no Redis; `app/worker.py`
+  holds the queue path, which has not been run under load.
 - **No pilot execution**, so an experiment submitted without a `quality_estimate`
   comes back `INCONCLUSIVE` with `I_NO_PILOT`. That is the contract working, not a
   bug.
 - **The exact MaxCut solver is brute force** over 2^n assignments. Fine at n ≤ 16;
   it is not a general solver.
 - **pgvector is not installed** on the local PostgreSQL, so the RAG table falls
-  back to a `TEXT` embedding column and cannot do vector search. Irrelevant until
-  Phase 2; `docker compose` uses the `pgvector/pgvector:pg16` image, which has it.
+  back to a `TEXT` embedding column and retrieval is lexical (BM25) rather than
+  vector. `docker compose` uses the `pgvector/pgvector:pg16` image, which has it.
+- **The assistant runs without a language model** unless `LLM_API_KEY` is set.
+  Without it, answers are quotations from the corpus — grounded and cited, but not
+  explanatory.
 - **Docker is not installed** here, so `docker-compose.yml` has not been run
   end to end. Its shape is verified only in that the migration it invokes works
   against a local server.

@@ -61,6 +61,13 @@ $$
 """
 
 
+# audit_log carries a tenant_id but deliberately has no read policy: it is written
+# through the service layer and is not exposed to tenants in the MVP. It is
+# append-only by trigger, so a tenant cannot alter another tenant's trail either.
+# A read policy is owed before any endpoint returns audit rows.
+_AUDIT_LOG_NOTE = "append-only, not exposed; see docs/LIMITATIONS.md"
+
+
 def apply_policies(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.execute(text(_TENANT_HAS_USERS))
@@ -192,6 +199,39 @@ def try_enable_vector(engine: Engine) -> bool:
         return False
 
 
+_DOCUMENTATION_POLICIES = """
+ALTER TABLE documentation_chunks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE documentation_chunks FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS documentation_chunks_read ON documentation_chunks;
+CREATE POLICY documentation_chunks_read ON documentation_chunks FOR SELECT
+    USING (
+        tenant_id IS NULL
+        OR tenant_id = current_setting('app.current_tenant', true)::uuid
+    );
+DROP POLICY IF EXISTS documentation_chunks_write ON documentation_chunks;
+CREATE POLICY documentation_chunks_write ON documentation_chunks FOR INSERT
+    WITH CHECK (
+        tenant_id IS NULL
+        OR tenant_id = current_setting('app.current_tenant', true)::uuid
+    );
+"""
+
+
+def apply_documentation_policies(conn) -> None:
+    """RLS on the RAG table, whichever column type it ended up with.
+
+    A database without pgvector still gets a `documentation_chunks` table, and a
+    table holding per-tenant rows with RLS switched off is the exact leak the
+    isolation tests exist to catch. The policies therefore belong to the table,
+    not to the extension.
+
+    It takes the caller's connection on purpose: opening its own would wait
+    forever for the lock the caller's transaction holds on this table.
+    """
+    for statement in filter(None, (s.strip() for s in _DOCUMENTATION_POLICIES.split(";"))):
+        conn.execute(text(statement))
+
+
 def apply_vector_schema(engine: Engine) -> None:
     """Create the RAG table. Degrades to TEXT when pgvector is not installed.
 
@@ -218,6 +258,10 @@ def apply_vector_schema(engine: Engine) -> None:
                     """
                 )
             )
+            # The policies go inside this same transaction. Handing them to a
+            # second connection deadlocks: that connection waits for the lock
+            # this one holds on the table it is still creating.
+            apply_documentation_policies(conn)
             return
         conn.execute(text("DROP TABLE IF EXISTS documentation_chunks"))
         conn.execute(text(_DOCUMENTATION_TABLE))
