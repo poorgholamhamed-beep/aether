@@ -93,16 +93,17 @@ def build_evaluation(
             # policy failure, which is the safe direction.
             constraints.append(
                 de.Constraint(
-                    code=str(raw.get("code", "MALFORMED_CONSTRAINT")),
+                    code="MALFORMED_CONSTRAINT",
                     kind="policy",
                     severity=de.Severity.HARD,
                     limit=0.0,
                     operator=de.Operator.LE,
+                    metric=str(raw.get("code", "MALFORMED_CONSTRAINT")),
                 )
             )
 
-    if not constraints:
-        constraints = list(PLATFORM_DEFAULT_CONSTRAINTS)
+    # Platform defaults always apply; user constraints only add restrictions.
+    constraints = list(PLATFORM_DEFAULT_CONSTRAINTS) + constraints
 
     cost = _as_estimate(candidate_spec.get("cost_estimate"))
     runtime = _as_estimate(candidate_spec.get("runtime_estimate"))

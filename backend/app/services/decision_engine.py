@@ -191,9 +191,13 @@ class Candidate:
 
     def structural_failures(self) -> list[ReasonCode]:
         failures: list[ReasonCode] = []
-        if self.qubits > PLATFORM_MAX_QUBITS:
+        if self.qubits <= 0:
+            failures.append(ReasonCode.E_POLICY_VIOLATION)
+        elif self.qubits > PLATFORM_MAX_QUBITS:
             failures.append(ReasonCode.E_QUBITS_EXCEEDED)
-        if self.depth > PLATFORM_MAX_DEPTH:
+        if self.depth < 0:
+            failures.append(ReasonCode.E_POLICY_VIOLATION)
+        elif self.depth > PLATFORM_MAX_DEPTH:
             failures.append(ReasonCode.E_DEPTH_EXCEEDED)
         if self.shots <= 0 or self.shots > PLATFORM_MAX_SHOTS:
             failures.append(ReasonCode.E_POLICY_VIOLATION)
@@ -321,6 +325,17 @@ def evaluate(ev: Evaluation) -> Decision:
         )
         return _rejected(findings, ev)
 
+    # -- 0b. evidence record integrity ------------------------------------- #
+    invalid_estimates = _invalid_estimate_findings(ev)
+    if invalid_estimates:
+        findings.extend(invalid_estimates)
+        return _rejected(findings, ev)
+
+    forged_provenance = _forged_provenance_findings(ev)
+    if forged_provenance:
+        findings.extend(forged_provenance)
+        return _rejected(findings, ev)
+
     # -- 1. hard constraints ------------------------------------------------ #
     hard_failures, soft_failures = _check_constraints(ev)
     if hard_failures:
@@ -387,10 +402,64 @@ def _structural_findings(ev: Evaluation, codes: Iterable[ReasonCode]) -> list[Fi
             msg = explain(code, value=ev.candidate.qubits, limit=PLATFORM_MAX_QUBITS)
         elif code is ReasonCode.E_DEPTH_EXCEEDED:
             msg = explain(code, value=ev.candidate.depth, limit=PLATFORM_MAX_DEPTH)
+        elif code is ReasonCode.E_POLICY_VIOLATION and ev.candidate.qubits <= 0:
+            msg = explain(code, value=f"qubit count {ev.candidate.qubits} must be positive")
+        elif code is ReasonCode.E_POLICY_VIOLATION and ev.candidate.depth < 0:
+            msg = explain(code, value=f"circuit depth {ev.candidate.depth} must be non-negative")
         else:
             msg = explain(code, value=f"shots={ev.candidate.shots}")
         out.append(Finding(code, msg))
     return out
+
+
+def _invalid_estimate_findings(ev: Evaluation) -> list[Finding]:
+    """Reject malformed confidence intervals before they can widen a gate."""
+    out: list[Finding] = []
+    for name, estimate in (
+        ("cost", ev.cost),
+        ("runtime", ev.runtime),
+        ("quality", ev.quality),
+        ("measured_quality", ev.measured_quality),
+    ):
+        if estimate is None or estimate.ci95 is None:
+            continue
+        if len(estimate.ci95) != 2 or estimate.ci95[0] > estimate.ci95[1]:
+            out.append(
+                Finding(
+                    ReasonCode.E_POLICY_VIOLATION,
+                    explain(
+                        ReasonCode.E_POLICY_VIOLATION,
+                        value=(
+                            f"the {name} 95% interval {estimate.ci95!r} is inverted or malformed"
+                        ),
+                    ),
+                )
+            )
+    return out
+
+
+def _forged_provenance_findings(ev: Evaluation) -> list[Finding]:
+    """A pre-run estimate cannot claim it was measured.
+
+    ``measured`` is reserved for ``measured_quality`` produced by an actual run;
+    accepting that label on the pre-run estimate would let a client bypass the
+    underpowered-evidence check.
+    """
+    if (
+        ev.measured_quality is None
+        and ev.quality is not None
+        and ev.quality.provenance is Provenance.MEASURED
+    ):
+        return [
+            Finding(
+                ReasonCode.E_POLICY_VIOLATION,
+                explain(
+                    ReasonCode.E_POLICY_VIOLATION,
+                    value="a pre-run quality estimate cannot carry measured provenance",
+                ),
+            )
+        ]
+    return []
 
 
 def _rejected(findings: list[Finding], ev: Evaluation) -> Decision:
@@ -417,6 +486,14 @@ def _check_constraints(ev: Evaluation) -> tuple[list[Finding], list[Finding]]:
             bucket.append(Finding(code_fail, explain(code_fail, value=c.code)))
             continue
         if value is None:
+            if (
+                c.kind == "budget"
+                and c.severity is Severity.HARD
+                and (ev.quality is not None or ev.measured_quality is not None)
+            ):
+                missing = _missing_budget_finding(c)
+                if missing is not None:
+                    hard.append(missing)
             continue
         if not c.check(value):
             finding = _constraint_finding(ev, c, value)
@@ -483,11 +560,30 @@ def _metric_value(
         return None, None
 
     if c.kind == "policy":
-        # A policy constraint with limit 0 and value 1 always fails: the
-        # orchestrator sets the value; the engine only enforces.
-        return None, None
+        # Policy constraints are platform assertions (including malformed user
+        # constraints converted to fail-closed policy violations). They evaluate
+        # to a violation against the sentinel limit 0.0.
+        return 1.0, None
 
     return None, None
+
+
+def _missing_budget_finding(c: Constraint) -> Finding | None:
+    """Fail closed when budget evidence is absent for an evaluable candidate."""
+    name = c.code.upper()
+    if "COST" in name:
+        return Finding(
+            ReasonCode.E_BUDGET_COST,
+            "Estimated cost is missing; the hard budget constraint cannot be verified.",
+            constraint_code=c.code,
+        )
+    if "RUNTIME" in name or "TIME" in name:
+        return Finding(
+            ReasonCode.E_BUDGET_RUNTIME,
+            "Estimated runtime is missing; the hard budget constraint cannot be verified.",
+            constraint_code=c.code,
+        )
+    return None
 
 
 def _constraint_finding(ev: Evaluation, c: Constraint, value: float) -> Finding:

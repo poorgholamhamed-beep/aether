@@ -346,28 +346,12 @@ def test_measurement_never_exceeds_the_exact_optimum_and_marks_provenance():
 # =========================================================================== #
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S05: hard budget constraints return (None, None) when cost/runtime "
-        "estimates are absent and are silently skipped. A candidate with no budget "
-        "evidence is APPROVED and may queue a quantum job."
-    ),
-)
 def test_approval_requires_cost_and_runtime_estimates():
     decision = evaluate(evaluation(cost=None, runtime=None))
     assert decision.outcome is not Outcome.APPROVED
     assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S08: build_evaluation replaces PLATFORM_DEFAULT_CONSTRAINTS whenever "
-        "the spec supplies any constraint, so a user soft constraint removes the "
-        "platform hard cost/runtime/quality ceilings and a $99 estimate is APPROVED."
-    ),
-)
 def test_user_constraints_cannot_remove_platform_ceilings():
     problem = {
         "problem_class": "maxcut",
@@ -401,14 +385,6 @@ def test_user_constraints_cannot_remove_platform_ceilings():
     assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S06: a pre-run quality estimate can be labelled provenance='measured'. "
-        "The underpowered check only fires for ESTIMATED, so a wide interval "
-        "[1.0, 1.2] is APPROVED as if it were a measurement."
-    ),
-)
 def test_a_pre_run_estimate_cannot_forge_measured_provenance():
     problem = {
         "problem_class": "maxcut",
@@ -437,14 +413,6 @@ def test_a_pre_run_estimate_cannot_forge_measured_provenance():
     assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S07: Estimate does not validate that ci95[0] <= ci95[1]. An inverted "
-        "interval yields a negative half-width (skipping the precision gate) and an "
-        "optimistic lower bound, so the candidate is APPROVED."
-    ),
-)
 def test_inverted_confidence_interval_is_refused():
     quality = Estimate(1.0, Provenance.ESTIMATED, ci95=(1.01, 0.99))
     try:
@@ -455,14 +423,6 @@ def test_inverted_confidence_interval_is_refused():
     assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S09: a constraint whose severity/operator cannot be parsed is "
-        "converted into a kind='policy' constraint that _metric_value ignores, so it "
-        "never fails and the candidate is APPROVED despite the malformed constraint."
-    ),
-)
 def test_malformed_constraints_fail_closed_rather_than_becoming_inert():
     problem = {
         "problem_class": "maxcut",
@@ -500,14 +460,6 @@ def test_malformed_constraints_fail_closed_rather_than_becoming_inert():
     assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S10: Candidate.structural_failures only checks upper ceilings. A "
-        "negative depth and a zero qubit count pass structural validation and are "
-        "APPROVED."
-    ),
-)
 def test_nonsensical_candidate_dimensions_are_structurally_rejected():
     for bad in (candidate(depth=-1), candidate(qubits=0)):
         decision = evaluate(evaluation(candidate=bad))

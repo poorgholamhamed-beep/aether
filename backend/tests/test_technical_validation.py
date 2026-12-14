@@ -285,14 +285,6 @@ def test_candidate_qubit_count_matches_the_graph_size(client, register):
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S05 (API path): a spec with a quality estimate but no cost or "
-        "runtime estimate is APPROVED and queues a quantum job, because missing "
-        "budget estimates skip the hard budget constraints."
-    ),
-)
 def test_missing_budget_estimates_are_not_approved_by_the_api(client, register):
     account = register()
     spec = _approvable_spec()
@@ -318,14 +310,6 @@ def test_missing_budget_estimates_are_not_approved_by_the_api(client, register):
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S08 (API path): supplying one user constraint replaces the platform "
-        f"defaults, so a ${PLATFORM_MAX_COST_USD} platform cap is bypassed by a "
-        "$99 cost estimate with a single soft user constraint and gets APPROVED."
-    ),
-)
 def test_platform_budget_ceiling_cannot_be_bypassed_by_user_constraints(client, register):
     account = register()
     spec = _approvable_spec(
@@ -351,14 +335,6 @@ def test_platform_budget_ceiling_cannot_be_bypassed_by_user_constraints(client, 
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S06 (API path): a client-supplied quality_estimate with "
-        "provenance='measured' bypasses the underpowered-evidence gate and is "
-        "APPROVED despite a +/-10% confidence interval."
-    ),
-)
 def test_client_cannot_label_an_estimate_as_measured_to_bypass_the_gate(client, register):
     account = register()
     spec = _approvable_spec(
