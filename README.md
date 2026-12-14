@@ -20,7 +20,9 @@ every finished experiment produces an immutable, hashed evidence record.
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 
-208 tests pass against PostgreSQL 16. See `docs/validation.md` for what each
+251 tests pass against PostgreSQL 16 (plus 18 expected failures, each naming an
+open gap). `docs/test-report.md` is an independent validation report over the
+scientific contract and the technical surface. See `docs/validation.md` for what each
 gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
 ## Layout
@@ -34,6 +36,7 @@ aether/
 ├── docs/
 │   ├── LIMITATIONS.md            # what this build does not do, and why
 │   ├── docker.md                 # the container stack, and what it proved
+│   ├── test-report.md            # independent validation report
 │   ├── validation.md             # the three MVP gates and their tests
 │   └── local-postgres.md         # local setup and the defects it exposed
 ├── frontend/index.html           # single file, no build step
