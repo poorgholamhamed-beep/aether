@@ -15,14 +15,14 @@ every finished experiment produces an immutable, hashed evidence record.
 | **0 — Decision & evidence contract** | Done. Design note, pure modules |
 | **1 — Foundation: auth, tenancy, schema** | Done and verified against PostgreSQL 16 |
 | **2 — AI assistant with RAG** | Done. BM25 retrieval over a seeded Qiskit corpus, answers that cite every claim and refuse when unsupported, conversation storage, versioned code artifacts |
-| 3 — Controlled execution sandbox + Aer adapter | **Half.** The Aer adapter is done and a hardware backend is refused rather than simulated; the sandbox does not exist, so no generated code can be executed |
+| 3 — Controlled execution sandbox + Aer adapter | Done. Aer adapter and hardware-backend refusal, plus a container sandbox that runs Python artifacts with no network, read-only root, dropped capabilities, non-root user and resource limits; refuses with 503 when Docker/image is unavailable |
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 
-269 tests pass against PostgreSQL 16 (no xfail markers remain).
-`docs/test-report.md` is an independent validation report over the
-scientific contract and the technical surface. See `docs/validation.md` for what each
+281 tests pass against PostgreSQL 16 with the sandbox Docker image available (no
+xfail markers remain). `docs/test-report.md` is an independent validation report
+over the scientific contract and the technical surface. See `docs/validation.md` for what each
 gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
 ## Layout
@@ -48,8 +48,9 @@ aether/
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
-    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum
-    └── tests/            # 269 tests: unit, integration, isolation, validation
+    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum, sandbox
+    ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
+    └── tests/            # 281 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -66,8 +67,18 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 188 passed, 81 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 196 passed, 85 skipped
 ```
+
+### Sandbox image (artifact execution)
+
+```sh
+docker build -t aether-sandbox:latest backend/sandbox
+```
+
+Artifact execution requires this image and a reachable Docker daemon; without
+either, `POST /api/v1/assistant/conversations/{id}/artifacts/{artifact_id}/execute`
+returns 503 and leaves the artifact `unvalidated`.
 
 ### Integration tests (needs PostgreSQL)
 
@@ -75,7 +86,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 269 passed
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 281 passed
 ```
 
 ## The contract in one screen
@@ -120,8 +131,13 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 
 ## Known gaps (deliberate, tracked)
 
-- **No sandbox.** Generated code is stored `unvalidated` and never executed. This
-  is the largest gap in the build; see `docs/LIMITATIONS.md` §1.
+- **Sandbox requires Docker and supports Python only.** The API spawns disposable
+  containers from `aether-sandbox:latest` with no network, read-only rootfs,
+  dropped capabilities, non-root user and resource limits. The stock
+  `docker-compose.yml` backend does not mount `/var/run/docker.sock` (that would
+  be root-equivalent), so artifact execution returns 503 in that stack. Execution
+  output is returned to the caller but not persisted on the artifact row; see
+  `docs/LIMITATIONS.md` §1.
 - **No RQ worker running.** Jobs execute inline by default
   (`run_jobs_inline = true`) so the API works with no Redis; `app/worker.py`
   holds the queue path, which has not been run under load.

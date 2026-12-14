@@ -60,3 +60,7 @@ stack also works with no Redis at all.
   container for loopback requests: the container answers on `0.0.0.0:8000` and
   `::`, and the host's own listener on `127.0.0.1` takes precedence. Stop the
   local server, or use a different port.
+- The `backend` container has no Docker CLI and does not mount the host
+  `/var/run/docker.sock`, so artifact sandbox execution returns 503 inside this
+  stack. Build `aether-sandbox:latest` and run the API on the host for artifact
+  execution; see `LIMITATIONS.md` §1.

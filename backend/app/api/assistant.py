@@ -18,9 +18,10 @@ from sqlalchemy.orm import Session
 from app.api.deps import Principal, require_researcher
 from app.core.config import settings
 from app.core.database import bind_tenant, get_session
-from app.models import CodeArtifact, Conversation, Message
+from app.models import AuditLog, CodeArtifact, Conversation, Message
 from app.services.assistant import answer as build_answer
 from app.services.retrieval import Passage, retrieve
+from app.services.sandbox import SandboxUnavailable, run_python
 
 logger = logging.getLogger("aether.assistant")
 router = APIRouter(prefix="/assistant", tags=["assistant"])
@@ -85,6 +86,17 @@ class ArtifactOut(BaseModel):
     source: str
 
 
+class ArtifactExecutionOut(BaseModel):
+    id: uuid.UUID
+    version: int
+    validation_status: str
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool
+    duration_ms: int
+
+
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
@@ -99,6 +111,24 @@ def _get_conversation(session: Session, conversation_id: uuid.UUID, principal: P
     ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="conversation not found")
+    return row
+
+
+def _get_artifact(
+    session: Session,
+    conversation_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    principal: Principal,
+) -> CodeArtifact:
+    row = session.execute(
+        select(CodeArtifact).where(
+            CodeArtifact.id == artifact_id,
+            CodeArtifact.conversation_id == conversation_id,
+            CodeArtifact.tenant_id == principal.tenant_id,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="artifact not found")
     return row
 
 
@@ -328,4 +358,91 @@ def save_artifact(
         language=row.language,
         validation_status=row.validation_status,
         source=row.source,
+    )
+
+
+@router.get(
+    "/conversations/{conversation_id}/artifacts/{artifact_id}",
+    response_model=ArtifactOut,
+)
+def get_artifact(
+    conversation_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> ArtifactOut:
+    bind_tenant(session, principal.tenant_id)
+    _get_conversation(session, conversation_id, principal)
+    row = _get_artifact(session, conversation_id, artifact_id, principal)
+    return ArtifactOut(
+        id=row.id,
+        version=row.version,
+        language=row.language,
+        validation_status=row.validation_status,
+        source=row.source,
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/artifacts/{artifact_id}/execute",
+    response_model=ArtifactExecutionOut,
+)
+def execute_artifact(
+    conversation_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> ArtifactExecutionOut:
+    """Run a saved artifact in the disposable container sandbox.
+
+    The artifact remains ``unvalidated`` unless the container actually ran and
+    exited cleanly. If Docker or the sandbox image is unavailable, the call
+    returns 503 and the artifact stays ``unvalidated``; there is no host-side
+    fallback.
+    """
+    bind_tenant(session, principal.tenant_id)
+    _get_conversation(session, conversation_id, principal)
+    artifact = _get_artifact(session, conversation_id, artifact_id, principal)
+
+    if artifact.language.lower() != "python":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"unsupported artifact language {artifact.language!r}; only python is supported",
+        )
+
+    try:
+        result = run_python(artifact.source)
+    except SandboxUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+    validation_status = "validated" if result.passed else "failed"
+    artifact.validation_status = validation_status
+    session.add(
+        AuditLog(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            action="artifact.execute",
+            target=str(artifact.id),
+            detail={
+                "validation_status": validation_status,
+                "exit_code": result.exit_code,
+                "timed_out": result.timed_out,
+                "duration_ms": result.duration_ms,
+            },
+        )
+    )
+    session.commit()
+    bind_tenant(session, principal.tenant_id)
+
+    return ArtifactExecutionOut(
+        id=artifact.id,
+        version=artifact.version,
+        validation_status=validation_status,
+        exit_code=result.exit_code,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        timed_out=result.timed_out,
+        duration_ms=result.duration_ms,
     )

@@ -40,14 +40,19 @@ result depends on test ordering is worth nothing.
 ## Current result
 
 ```
-208 passed
+281 passed
 ```
 
-Run against PostgreSQL 16 on `localhost:5433`. The same suite reports the
-database-backed tests as skipped when `AETHER_TEST_DATABASE_URL` is unset.
+Run against PostgreSQL 16 on `localhost:5433` with the `aether-sandbox:latest`
+Docker image available. Without `AETHER_TEST_DATABASE_URL` the database-backed
+tests skip; without the sandbox image the Docker-backed tests skip.
 
 ## What is not covered
 
-See `docs/LIMITATIONS.md`. The largest gap is the missing sandbox: there is no
-test asserting that generated code runs under a network-denied, capability-dropped
-container, because no such container exists in this build.
+See `docs/LIMITATIONS.md`. `tests/test_sandbox.py` covers the sandbox contract:
+the `docker run` command carries every isolation flag, missing Docker/image
+fails closed instead of falling back to the host, real container runs enforce
+non-root/read-only/no-network/timeout behavior, and the API enforces tenant
+ownership and `unvalidated → validated/failed` status transitions. It does not
+prove that sandboxed code is scientifically correct, and the stock compose
+backend cannot reach a Docker daemon.

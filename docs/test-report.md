@@ -7,6 +7,17 @@ New test files:
 - `backend/tests/test_scientific_validation.py` — 38 tests, pure (no DB)
 - `backend/tests/test_technical_validation.py` — 23 tests (3 pure, 20 database-backed)
 
+> **Closure update (2026-12-14):** All 18 confirmed defects in this report
+> (S01–S12, T01–T03) have been fixed. The fixes are in commits `7f6284b`
+> (S05–S10), `ab3d4e8` (S03–S04), `4d4ba45` (S01, S11), `fdbb13e`
+> (S02, S12), and `d045cd6` (T01–T03). All strict `xfail` markers were removed;
+> the full PostgreSQL 16 suite then reported **269 passed, 0 xfailed**. With the
+> Phase 3 sandbox tests added afterwards, the full suite (PostgreSQL + Docker)
+> reports **281 passed**. The original findings below are retained as the audit
+> record, not as the current status. The S03 test's expected interval was updated
+> from Wald to Wilson with explicit owner authorization; all other validation-test
+> changes were xfail-marker removals only.
+
 ## 1. What the project is
 
 Aether is an AI quantum research assistant and hybrid experimentation platform.

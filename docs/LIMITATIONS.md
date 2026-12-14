@@ -8,25 +8,34 @@ from the specification.
 
 ---
 
-## 1. There is no sandbox, so generated code cannot be executed
+## 1. The execution sandbox needs Docker and supports Python only
 
-`PROJECT.md` §13 requires generated code to run in a disposable container with no
-network and dropped capabilities. **That container does not exist in this
-build.**
+Generated Python artifacts can be executed through
+`POST /api/v1/assistant/conversations/{conversation_id}/artifacts/{artifact_id}/execute`.
+The runner (`app/services/sandbox.py`) refuses to run if Docker or the sandbox
+image is unavailable — the API returns 503 and the artifact stays `unvalidated`.
+There is **no host `subprocess` fallback**.
 
-- The `CodeArtifact` model records code with a `validation_status` that is always
-  `unvalidated`. Nothing in the platform sets a stronger value.
-- The assistant may quote code from documentation, and a saved artifact may hold
-  code a user pasted, but no path executes it.
-- Docker Desktop is not installed on the development machine, and the machine
-  already uses Hyper-V, so Docker Desktop would probably not run Linux containers
-  even if installed.
+Every run uses a disposable container with `--network none`, a read-only root
+filesystem and a small `noexec` tmpfs at `/tmp`, `--cap-drop ALL`,
+`no-new-privileges`, non-root user `10001:10001`, memory/swap/CPU/PID limits and
+a wall-clock timeout. Source is streamed over stdin to `python -`; no host path
+is mounted. On exit 0 the artifact becomes `validated`; a non-zero exit or
+timeout marks it `failed`.
 
-**Consequence:** the assistant never presents generated code as tested, and the
-product makes no claim that it works. This is honest, but it means Phase 3 is
-incomplete and the MVP completion criterion 4 ("validate and execute the circuit
-on the Aer simulator under resource limits") is met only for *platform-built*
-circuits, not for user code.
+Remaining constraints:
+
+- The API process must be able to reach a Docker daemon. The stock
+  `docker-compose.yml` backend does not mount `/var/run/docker.sock` (that would
+  effectively grant the backend root-equivalent host access), so artifact
+  execution returns 503 in that stack unless a Docker endpoint is supplied.
+- Only Python artifacts are supported; other languages return 422.
+- Execution output is returned to the caller and status/exit metadata is written
+  to `audit_log`, but output is not persisted on the artifact row.
+- The image (`backend/sandbox/Dockerfile`) includes Qiskit and Qiskit Aer, but
+  it is not built by `docker compose`; build it explicitly.
+- A sandboxed run validates that the code executed cleanly under isolation; it
+  does not prove the circuit's science is correct.
 
 ## 2. Retrieval is lexical, and the corpus is small
 
