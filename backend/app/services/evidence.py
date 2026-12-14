@@ -218,6 +218,11 @@ def verify_record(payload: Mapping[str, Any]) -> None:
         sections=payload["sections"],
         parent_hash=payload["parent_hash"],
     )
+    if payload["evidence_version"] != record.evidence_version:
+        raise IntegrityViolation(
+            f"evidence_version mismatch: stored {payload['evidence_version']}, "
+            f"expected {record.evidence_version}"
+        )
     if record.content_hash != payload["content_hash"]:
         raise IntegrityViolation(
             f"content_hash mismatch: stored {payload['content_hash']}, computed {record.content_hash}"

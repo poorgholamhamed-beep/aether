@@ -510,14 +510,6 @@ def test_tampering_with_manifest_metadata_is_detected(field, value):
         verify_record(payload)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S12: verify_record ignores payload['evidence_version'] and rebuilds "
-        "the record with the hard-coded EVIDENCE_VERSION, so changing the version "
-        "field does not invalidate the manifest hash."
-    ),
-)
 def test_tampering_with_evidence_version_is_detected():
     payload = evidence_record().to_dict()
     payload["evidence_version"] = "999.0"
@@ -558,15 +550,6 @@ def test_instance_hash_changes_when_problem_content_changes_and_ignores_its_own_
     assert instance_hash(base) == first
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S02: DECISION_AND_EVIDENCE.md rule 7 requires unordered lists to be "
-        "canonically sorted before hashing. Graph edge order is semantically "
-        "meaningless, yet reversing edges produces a different instance_hash and a "
-        "spurious E_INSTANCE_MISMATCH."
-    ),
-)
 def test_instance_hash_is_invariant_under_edge_reordering():
     a = {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, 1.0], [1, 2, 1.0]]}
     b = {"problem_class": "maxcut", "n_nodes": 3, "edges": [[1, 2, 1.0], [0, 1, 1.0]]}

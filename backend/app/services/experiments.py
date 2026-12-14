@@ -13,13 +13,32 @@ from app.services.evidence import canonical_json, digest
 from app.services.policies import PLATFORM_DEFAULT_CONSTRAINTS
 
 
+def _edge_sort_key(edge: Any) -> str:
+    return canonical_json(edge)
+
+
 def instance_hash(problem: dict[str, Any]) -> str:
     """Stable hash of the problem instance, canonicalized.
 
     ``instance_hash`` is embedded in the specification, so it is computed over a
-    copy with the hash itself removed.
+    copy with the hash itself removed. Graph edge order is semantically
+    meaningless, so edges are sorted by canonical form before hashing (rule 7);
+    evidence canonicalization itself is left unchanged so existing records keep
+    verifying.
     """
     payload = {k: v for k, v in problem.items() if k != "instance_hash"}
+    edges = payload.get("edges")
+    if isinstance(edges, (list, tuple)):
+        payload = {**payload, "edges": sorted(edges, key=_edge_sort_key)}
+    instance = payload.get("instance")
+    if isinstance(instance, dict) and isinstance(instance.get("edges"), (list, tuple)):
+        payload = {
+            **payload,
+            "instance": {
+                **instance,
+                "edges": sorted(instance["edges"], key=_edge_sort_key),
+            },
+        }
     return digest(payload)
 
 
