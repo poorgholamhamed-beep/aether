@@ -61,11 +61,21 @@ $$
 """
 
 
-# audit_log carries a tenant_id but deliberately has no read policy: it is written
-# through the service layer and is not exposed to tenants in the MVP. It is
-# append-only by trigger, so a tenant cannot alter another tenant's trail either.
-# A read policy is owed before any endpoint returns audit rows.
-_AUDIT_LOG_NOTE = "append-only, not exposed; see docs/LIMITATIONS.md"
+# audit_log RLS policies (migration 0002).
+# SELECT: a tenant reads only its own rows.
+# INSERT: the app role writes rows inside a tenant context (login, register).
+# No UPDATE or DELETE policy: the append-only trigger already blocks those;
+# the absence of a permissive policy is an extra defence layer.
+_AUDIT_LOG_POLICIES = """
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS audit_log_tenant_read ON audit_log;
+CREATE POLICY audit_log_tenant_read ON audit_log FOR SELECT
+    USING (tenant_id = current_setting('app.current_tenant', true)::uuid);
+DROP POLICY IF EXISTS audit_log_tenant_write ON audit_log;
+CREATE POLICY audit_log_tenant_write ON audit_log FOR INSERT
+    WITH CHECK (tenant_id = current_setting('app.current_tenant', true)::uuid);
+"""
 
 
 def apply_policies(engine: Engine) -> None:
@@ -130,6 +140,9 @@ def apply_policies(engine: Engine) -> None:
                     """
                 )
             )
+        # audit_log RLS read + write policies (mirrors migration 0002).
+        for statement in filter(None, (s.strip() for s in _AUDIT_LOG_POLICIES.split(";"))):
+            conn.execute(text(statement))
 
 
 # --------------------------------------------------------------------------- #

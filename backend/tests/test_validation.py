@@ -282,10 +282,10 @@ def test_gate_cross_tenant_reads_return_nothing_for_every_scoped_table(
             assert leaked == 0, f"{table} exposed {leaked} rows of another tenant"
 
 
-# audit_log is written by the service layer and is not readable by a tenant in
-# the MVP; it is append-only by trigger. It is named here rather than skipped
-# silently, and the limitation is written down in docs/LIMITATIONS.md.
-NO_TENANT_READ_POLICY = {"audit_log"}
+# audit_log gained RLS in migration 0002 (audit_log_tenant_read + audit_log_tenant_write).
+# NO_TENANT_READ_POLICY is now empty; kept as a named constant so the sweep below
+# remains readable and any future deliberate exception can be documented here.
+NO_TENANT_READ_POLICY: set[str] = set()
 
 
 def test_gate_every_tenant_table_has_row_level_security(app_role_engine):

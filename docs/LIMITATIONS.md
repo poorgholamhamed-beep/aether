@@ -1,4 +1,4 @@
-# Limitations
+﻿# Limitations
 
 This document is part of Phase 6. It exists because a system that reports what it
 cannot do is more useful than one that quietly guesses.
@@ -67,20 +67,16 @@ Remaining constraints:
 - The rule that uncited sentences are dropped is tested; whether a real model
   produces good *cited* sentences at all is not.
 
-## 4. `audit_log` has no row-level security policy
+## 4. `audit_log` RLS read policy — closed in migration 0002
+`audit_log` now has RLS enabled and forced, with a SELECT policy that restricts
+reads to the tenant's own rows and an INSERT policy that allows the app role to
+write rows under a tenant context (login, register). No UPDATE or DELETE policy
+exists: the `audit_log_append_only` trigger already blocks both; the absence of
+a permissive policy is an extra defence layer.
 
-`audit_log` carries a `tenant_id`, but no RLS policy is defined on it.
-
-- Rows are written by the service layer (`app/api/auth.py` writes login events).
-- No endpoint returns audit rows to a tenant in this build.
-- The table is append-only by trigger (`audit_log_append_only`), so a tenant
-  cannot alter or erase another tenant's trail.
-
-**Consequence:** enabling RLS without a read policy would hide the rows from the
-writer as well, so it was left off deliberately. **A read policy is owed before
-any endpoint exposes audit rows**, and the validation suite names this table
-explicitly (`NO_TENANT_READ_POLICY`) rather than skipping it silently.
-
+No endpoint exposes audit rows to tenants yet — that remains future work — but
+the policy is in place so it can be added safely. The isolation is covered by
+`tests/test_rls.py` (`test_audit_log_*`).
 ## 5. The database is a local development instance, not a deployment
 
 - PostgreSQL 16 runs on `localhost:5433` with a development password for the

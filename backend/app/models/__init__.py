@@ -411,6 +411,9 @@ TENANT_SCOPED_TABLES: tuple[str, ...] = (
     "decisions",
     "evidence_records",
     "policies",
+    # audit_log gained RLS in migration 0002; included here so the validation
+    # sweep in test_validation.py catches any future policy regression.
+    "audit_log",
 )
 
 __all__ = [

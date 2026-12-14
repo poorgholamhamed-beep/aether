@@ -429,3 +429,143 @@ def test_the_test_role_does_not_own_the_tables(app_role_engine):
         ).scalar()
         current = conn.execute(text("SELECT current_user")).scalar()
         assert owner != current, "RLS is skipped for a table's owner"
+
+
+# --------------------------------------------------------------------------- #
+# audit_log RLS (migration 0002)
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def two_tenants_with_audit(superuser_engine):
+    """Two tenants each with one user and one audit row written via the owner role."""
+    ids = {"a": uuid.uuid4(), "b": uuid.uuid4()}
+    users = {k: uuid.uuid4() for k in ids}
+    with superuser_engine.begin() as conn:
+        for key, tenant_id in ids.items():
+            conn.execute(
+                text("INSERT INTO tenants (id, name) VALUES (:id, :name)"),
+                {"id": tenant_id, "name": f"audit-rls-{key}-{tenant_id.hex[:6]}"},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, tenant_id, email, role, hashed_password, is_active) "
+                    "VALUES (:id, :tid, :email, 'owner', 'x', true)"
+                ),
+                {
+                    "id": users[key],
+                    "tid": tenant_id,
+                    "email": f"audit-{key}-{tenant_id.hex[:6]}@example.com",
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO audit_log (tenant_id, user_id, action, target, detail) "
+                    "VALUES (:tid, :uid, :action, :target, '{}'::jsonb)"
+                ),
+                {
+                    "tid": tenant_id,
+                    "uid": users[key],
+                    "action": "user.login",
+                    "target": str(users[key]),
+                },
+            )
+    yield {"tenants": ids, "users": users}
+    with superuser_engine.begin() as conn:
+        conn.execute(text("ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only"))
+        for tenant_id in ids.values():
+            conn.execute(text("DELETE FROM audit_log WHERE tenant_id = :tid"), {"tid": tenant_id})
+            conn.execute(text("DELETE FROM users WHERE tenant_id = :tid"), {"tid": tenant_id})
+            conn.execute(text("DELETE FROM tenants WHERE id = :id"), {"id": tenant_id})
+        conn.execute(text("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only"))
+
+
+def test_audit_log_rls_is_enabled(superuser_engine):
+    """RLS must be enabled and forced on audit_log after migration 0002."""
+    with superuser_engine.begin() as conn:
+        row = conn.execute(
+            text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = 'audit_log' AND relnamespace = 'public'::regnamespace"
+            )
+        ).one()
+    assert row.relrowsecurity is True, "RLS is not enabled on audit_log"
+    assert row.relforcerowsecurity is True, "RLS is not forced on audit_log"
+
+
+def test_audit_log_has_read_and_write_policies(superuser_engine):
+    """Both audit_log_tenant_read and audit_log_tenant_write policies must exist."""
+    with superuser_engine.begin() as conn:
+        policies = conn.execute(
+            text(
+                "SELECT policyname FROM pg_policies "
+                "WHERE tablename = 'audit_log' AND schemaname = 'public'"
+            )
+        ).scalars().all()
+    assert "audit_log_tenant_read" in policies, "audit_log_tenant_read policy is missing"
+    assert "audit_log_tenant_write" in policies, "audit_log_tenant_write policy is missing"
+
+
+def test_audit_log_tenant_reads_only_its_own_rows(app_role_engine, two_tenants_with_audit):
+    """A tenant must see only its own audit rows, not another tenant's."""
+    with app_role_engine.begin() as conn:
+        _bind(conn, two_tenants_with_audit["tenants"]["a"])
+        rows = conn.execute(
+            text("SELECT tenant_id FROM audit_log")
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0] == two_tenants_with_audit["tenants"]["a"]
+
+
+def test_audit_log_tenant_cannot_see_other_tenants_rows(app_role_engine, two_tenants_with_audit):
+    """Directly querying by another tenant's id must return nothing."""
+    with app_role_engine.begin() as conn:
+        _bind(conn, two_tenants_with_audit["tenants"]["a"])
+        row = conn.execute(
+            text("SELECT id FROM audit_log WHERE tenant_id = :tid"),
+            {"tid": two_tenants_with_audit["tenants"]["b"]},
+        ).first()
+    assert row is None
+
+
+def test_audit_log_missing_context_sees_nothing(app_role_engine, two_tenants_with_audit):
+    """No tenant context must return zero audit rows — not an error, not a leak."""
+    from app.core.database import NO_TENANT
+    with app_role_engine.begin() as conn:
+        conn.execute(
+            text("SELECT set_config('app.current_tenant', :tid, true)"), {"tid": NO_TENANT}
+        )
+        count = conn.execute(text("SELECT count(*) FROM audit_log")).scalar()
+    assert count == 0
+
+
+def test_audit_log_app_role_can_insert_under_tenant_context(app_role_engine, two_tenants_with_audit):
+    """The app role must be able to write an audit row when a tenant context is set."""
+    tid = two_tenants_with_audit["tenants"]["a"]
+    uid = two_tenants_with_audit["users"]["a"]
+    with app_role_engine.begin() as conn:
+        _bind(conn, tid)
+        conn.execute(
+            text(
+                "INSERT INTO audit_log (tenant_id, user_id, action, target, detail) "
+                "VALUES (:tid, :uid, 'test.insert', 'rls-test', '{}'::jsonb)"
+            ),
+            {"tid": tid, "uid": uid},
+        )
+
+
+def test_audit_log_app_role_cannot_insert_for_other_tenant(app_role_engine, two_tenants_with_audit):
+    """The WITH CHECK on the INSERT policy must block cross-tenant writes."""
+    with pytest.raises(DBAPIError):
+        with app_role_engine.begin() as conn:
+            # Bind as tenant A but try to write a row for tenant B.
+            _bind(conn, two_tenants_with_audit["tenants"]["a"])
+            conn.execute(
+                text(
+                    "INSERT INTO audit_log (tenant_id, user_id, action, target, detail) "
+                    "VALUES (:tid, :uid, 'sneaky.audit', 'rls-test', '{}'::jsonb)"
+                ),
+                {
+                    "tid": two_tenants_with_audit["tenants"]["b"],
+                    "uid": two_tenants_with_audit["users"]["b"],
+                },
+            )
