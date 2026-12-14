@@ -246,14 +246,6 @@ def test_greedy_cut_is_a_valid_cut_value_of_its_assignment():
     assert result["approximation_gap"] > 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S01: greedy_maxcut compares neighbours' sides and then assigns the "
-        "same side as the heavier neighbour bucket, which puts every node on side 0 "
-        "and always returns cut_value 0.0 on a connected graph."
-    ),
-)
 def test_greedy_produces_a_nontrivial_cut_on_a_connected_graph():
     """An approximation with a declared 10% gap must not return a zero cut."""
     result = greedy_maxcut(PENTAGON, seed=0)
@@ -454,14 +446,6 @@ def test_nonsensical_candidate_dimensions_are_structurally_rejected():
         assert decision.may_queue_quantum_job is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S11: compare() labels any gain below the approximation gap as "
-        "'within_baseline_noise', including a 50% loss. A clearly worse result should "
-        "be classical_better, not noise around the baseline."
-    ),
-)
 def test_a_clearly_worse_result_against_an_approximate_baseline_is_classical_better():
     approx = Baseline(
         instance_hash="h",

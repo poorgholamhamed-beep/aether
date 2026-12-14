@@ -795,10 +795,12 @@ def compare(
         verdict = Verdict.PARITY if abs(gain) <= tolerance else Verdict.CLASSICAL_BETTER
         return Comparison(verdict, gain, tuple(findings))
 
-    if gain < baseline.approximation_gap:
-        verdict = Verdict.WITHIN_BASELINE_NOISE
-    else:
+    if gain <= -baseline.approximation_gap:
+        verdict = Verdict.CLASSICAL_BETTER
+    elif gain >= baseline.approximation_gap:
         verdict = Verdict.QUANTUM_BETTER_BEYOND_NOISE
+    else:
+        verdict = Verdict.WITHIN_BASELINE_NOISE
     return Comparison(verdict, gain, tuple(findings))
 
 

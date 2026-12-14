@@ -72,13 +72,15 @@ def greedy_maxcut(problem: dict[str, Any], *, seed: int = 0) -> dict[str, Any]:
     rng.shuffle(order)
     side = {node: 0 for node in order}
     for node in order:
-        gain0 = sum(
-            w for u, v, w in edges if node in (u, v) and side[u if node == v else v] == 0
-        )
-        gain1 = sum(
+        # Weight cut if this node joins side 0 (neighbours already on side 1)
+        # versus joining side 1 (neighbours already on side 0).
+        gain_side_0 = sum(
             w for u, v, w in edges if node in (u, v) and side[u if node == v else v] == 1
         )
-        side[node] = 0 if gain0 >= gain1 else 1
+        gain_side_1 = sum(
+            w for u, v, w in edges if node in (u, v) and side[u if node == v else v] == 0
+        )
+        side[node] = 0 if gain_side_0 >= gain_side_1 else 1
 
     assignment = 0
     for node, value in side.items():
