@@ -14,9 +14,9 @@ Two rules shape everything here:
    the same bitstring counts, because the simulator seed is recorded alongside the
    result. A result that cannot be reproduced is not evidence.
 
-The interval is a normal-approximation interval on the hit rate, clamped to [0, 1]
-so it can never claim a cut better than the optimum. It is *not* a Wilson interval,
-for the reason given on ``_normal_interval``.
+The interval is a Wilson score interval on the hit rate, clamped to [0, 1]
+so it can never claim a cut better than the optimum and never reports exact
+certainty from a finite number of shots.
 """
 
 from __future__ import annotations
@@ -109,23 +109,26 @@ def _cut_value(edges: Sequence[Edge], assignment: str) -> float:
 
 
 def _normal_interval(successes: float, n: int, z: float = 1.96) -> tuple[float, float]:
-    """Normal-approximation interval for a proportion, clamped to [0, 1].
+    """Wilson score interval for a binomial proportion, clamped to [0, 1].
 
-    A Wilson interval is the textbook choice near p = 0 or 1, but it is the wrong
-    one here: the lower bound never reaches 0 for a 30% hit rate, so the decision
-    engine's *hard* quality gate (which uses the lower bound) could never pass no
-    matter how many shots were taken. That would make approval unreachable for
-    every candidate.
-
-    Clamping is the honest compromise: the interval cannot claim a cut better than
-    the optimum, and the decision engine independently rejects any measured result
-    that beats an exact baseline.
+    The name is kept for compatibility with existing callers and tests, but the
+    calculation is the Wilson score interval. Unlike the Wald normal
+    approximation, Wilson keeps a positive width at hit rates 0 and 1, so a
+    finite sample can never claim exact certainty. Callers pass a count of
+    successes; ``p = successes / n`` is computed here once.
     """
     if n <= 0:
         return (0.0, 1.0)
     p = min(max(successes / n, 0.0), 1.0)
-    margin = z * math.sqrt(p * (1.0 - p) / n)
-    return (max(0.0, p - margin), min(1.0, p + margin))
+    z2 = z * z
+    denominator = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denominator
+    margin = (
+        z
+        * math.sqrt(p * (1.0 - p) / n + z2 / (4.0 * n * n))
+        / denominator
+    )
+    return (max(0.0, center - margin), min(1.0, center + margin))
 
 
 def _qaoa_parameters(depth: int) -> list[tuple[float, float]]:
@@ -237,7 +240,7 @@ def run_maxcut_candidate(
         best_assignment=best_assignment,
         mean_ratio=ratio,
         hit_rate=hit_rate,
-        ci95=_normal_interval(hit_rate, shots),
+        ci95=_normal_interval(near_optimal_frequency, shots),
         shots=shots,
         seed=seed,
         backend=backend,

@@ -294,36 +294,23 @@ def test_measurement_summary_is_derived_correctly_from_the_counts_histogram():
     assert m.mean_ratio == pytest.approx(weighted / 512 / total_weight)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S03: run_maxcut_candidate passes hit_rate (a proportion in [0,1]) "
-        "as `successes` to _normal_interval(successes, n), which divides by shots a "
-        "second time. The reported 95% interval is near zero-width around 0 instead "
-        "of a binomial interval around the hit rate."
-    ),
-)
 def test_measured_ci95_is_the_binomial_normal_interval_for_the_observed_hit_rate():
     shots = 512
     m = run_maxcut_candidate(PENTAGON, depth=2, shots=shots, seed=7)
     p = m.hit_rate
-    margin = 1.96 * math.sqrt(p * (1.0 - p) / shots)
-    expected_low = max(0.0, p - margin)
-    expected_high = min(1.0, p + margin)
+    z = 1.96
+    z2 = z * z
+    denominator = 1.0 + z2 / shots
+    center = (p + z2 / (2.0 * shots)) / denominator
+    margin = z * math.sqrt(p * (1.0 - p) / shots + z2 / (4.0 * shots * shots)) / denominator
+    expected_low = max(0.0, center - margin)
+    expected_high = min(1.0, center + margin)
 
     low, high = m.ci95
     assert low == pytest.approx(expected_low, abs=1e-3)
     assert high == pytest.approx(expected_high, abs=1e-3)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-S04: the normal-approximation interval collapses to a zero-width "
-        "point (1.0, 1.0) when every shot hits the best outcome, claiming exact "
-        "certainty from a finite sample instead of a positive lower uncertainty."
-    ),
-)
 def test_interval_does_not_claim_exact_certainty_at_the_empirical_boundary():
     low, high = _normal_interval(100, 100)
     assert 0.0 <= low < high <= 1.0
