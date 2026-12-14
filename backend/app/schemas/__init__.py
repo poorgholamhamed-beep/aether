@@ -6,7 +6,9 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+from app.services.decision_engine import PLATFORM_MAX_QUBITS
 
 # --------------------------------------------------------------------------- #
 # Auth
@@ -70,6 +72,8 @@ class InstanceSpec(BaseModel):
     def edges_valid(cls, edges: list[tuple[int, int, float]], info) -> list[tuple[int, int, float]]:
         n = info.data.get("n_nodes")
         for u, v, w in edges:
+            if u < 0 or v < 0:
+                raise ValueError(f"edge ({u},{v}) references a negative node index")
             if u == v:
                 raise ValueError(f"self-loop on node {u}")
             if n is not None and (u >= n or v >= n):
@@ -90,6 +94,35 @@ class ExperimentSpec(BaseModel):
     constraints: list[ConstraintModel] = Field(default_factory=list)
     candidate: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("candidate")
+    @classmethod
+    def candidate_types_valid(cls, candidate: dict[str, Any]) -> dict[str, Any]:
+        for name in ("qubits", "depth", "shots", "seed"):
+            if name in candidate and candidate[name] is not None:
+                value = candidate[name]
+                if not isinstance(value, int) or isinstance(value, bool):
+                    raise ValueError(f"candidate.{name} must be an integer")
+        for name in ("id", "backend", "framework"):
+            if name in candidate and candidate[name] is not None:
+                if not isinstance(candidate[name], str):
+                    raise ValueError(f"candidate.{name} must be a string")
+        return candidate
+
+    @model_validator(mode="after")
+    def candidate_matches_problem(self) -> "ExperimentSpec":
+        qubits = self.candidate.get("qubits")
+        if qubits is None:
+            return self
+        n_nodes = self.problem.n_nodes
+        # Over-ceiling candidates are still stored so the decision engine can
+        # reject them structurally with E_QUBITS_EXCEEDED; every candidate
+        # within the platform ceiling must match the graph exactly.
+        if qubits <= PLATFORM_MAX_QUBITS and qubits != n_nodes:
+            raise ValueError(
+                f"candidate.qubits ({qubits}) must equal the graph size ({n_nodes})"
+            )
+        return self
 
 
 class ExperimentCreate(BaseModel):

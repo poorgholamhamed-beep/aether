@@ -210,14 +210,6 @@ def test_malformed_graph_instances_are_rejected_at_creation(client, register, pr
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-T01: InstanceSpec validates u >= n_nodes but not u >= 0, so a "
-        "negative node index is accepted at creation (201). Submitting it later "
-        "crashes the exact baseline with a negative bit shift (HTTP 500)."
-    ),
-)
 def test_negative_node_index_is_rejected_at_creation(client, register):
     account = register()
     spec = {
@@ -229,14 +221,6 @@ def test_negative_node_index_is_rejected_at_creation(client, register):
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-T02: ExperimentSpec.candidate is an unvalidated dict. Non-numeric "
-        "'qubits'/'depth'/'shots' values are accepted at creation (201) and then "
-        "raise ValueError inside build_evaluation during submit (HTTP 500)."
-    ),
-)
 def test_candidate_configuration_types_are_validated_at_creation(client, register):
     account = register()
     spec = _approvable_spec(qubits="three", depth="deep", shots="many")
@@ -245,14 +229,6 @@ def test_candidate_configuration_types_are_validated_at_creation(client, registe
 
 
 @requires_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEFECT-T03: no validation binds the candidate's qubit count to the graph "
-        "size. A 5-node MaxCut instance with a 3-qubit candidate is accepted and "
-        "can be approved, even though the circuit cannot represent the instance."
-    ),
-)
 def test_candidate_qubit_count_matches_the_graph_size(client, register):
     account = register()
     spec = {
