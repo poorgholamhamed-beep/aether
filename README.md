@@ -20,8 +20,8 @@ every finished experiment produces an immutable, hashed evidence record.
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 
-251 tests pass against PostgreSQL 16 (plus 18 expected failures, each naming an
-open gap). `docs/test-report.md` is an independent validation report over the
+269 tests pass against PostgreSQL 16 (no xfail markers remain).
+`docs/test-report.md` is an independent validation report over the
 scientific contract and the technical surface. See `docs/validation.md` for what each
 gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
@@ -49,7 +49,7 @@ aether/
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
     │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum
-    └── tests/            # 208 tests: unit, integration, isolation, validation
+    └── tests/            # 269 tests: unit, integration, isolation, validation
 ```
 
 ## Run it
@@ -66,7 +66,7 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 85 passed, 41 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 188 passed, 81 skipped
 ```
 
 ### Integration tests (needs PostgreSQL)
@@ -75,7 +75,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -q   # 126 passed
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 269 passed
 ```
 
 ## The contract in one screen
