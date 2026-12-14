@@ -4,13 +4,14 @@ Verified on Windows 11 with Docker Desktop 29.10.1 (WSL 2 backend), against the
 `docker-compose.yml` in the repository root.
 
 ```bash
-docker compose up -d postgres redis migrate   # schema first
-docker compose up -d backend worker           # then the app
+docker build -t aether-sandbox:latest backend/sandbox   # artifact execution image
+docker compose up -d --build
 curl http://127.0.0.1:8000/api/v1/health
 ```
 
-Five containers: `aether-postgres` (pgvector/pgvector:pg16, healthy),
+Six containers: `aether-postgres` (pgvector/pgvector:pg16, healthy),
 `aether-redis`, `aether-migrate` (runs `alembic upgrade head` and exits 0),
+`aether-sandbox-runner` (internal HTTP sidecar, no published port),
 `aether-backend`, `aether-worker`.
 
 ## What the container stack proves
@@ -24,6 +25,13 @@ Five containers: `aether-postgres` (pgvector/pgvector:pg16, healthy),
   worker picks it up → run → evidence finalized. Verified: `approved: quantum job
   queued` at submit, `FINALIZED` with both jobs `SUCCEEDED` afterwards, and the
   worker logging `Job OK`.
+- Artifact execution works through the sandbox sidecar. The backend sets
+  `SANDBOX_RUNNER_URL=http://sandbox-runner:9000`; only `sandbox-runner` mounts
+  `/var/run/docker.sock` and applies the fixed isolation command, while the
+  backend has the Docker CLI copied from `docker:29-cli` but no socket
+  (`/var/run/docker.sock` is absent). Verified from the backend container:
+  `execute_python('print(6 * 7)')` returned exit code 0, stdout `'42\n'`,
+  `timed_out=False`.
 
 ## Two defects this stack found
 
@@ -60,7 +68,12 @@ stack also works with no Redis at all.
   container for loopback requests: the container answers on `0.0.0.0:8000` and
   `::`, and the host's own listener on `127.0.0.1` takes precedence. Stop the
   local server, or use a different port.
-- The `backend` container has no Docker CLI and does not mount the host
-  `/var/run/docker.sock`, so artifact sandbox execution returns 503 inside this
-  stack. Build `aether-sandbox:latest` and run the API on the host for artifact
-  execution; see `LIMITATIONS.md` §1.
+- `aether-sandbox:latest` is not built by `docker compose`; build it first
+  (`docker build -t aether-sandbox:latest backend/sandbox`). The
+  `sandbox-runner` sidecar mounts the host `/var/run/docker.sock` and runs as
+  root so it can create the disposable sandbox containers. Only it has socket
+  access and it publishes no port; the backend delegates over
+  `SANDBOX_RUNNER_URL`, has no socket mount, and fails closed with 503 if the
+  runner, Docker daemon or image is unavailable. On a host API (no
+  `SANDBOX_RUNNER_URL`) the backend invokes the Docker CLI directly and needs
+  its own daemon access. See `LIMITATIONS.md` §1.

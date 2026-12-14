@@ -25,10 +25,16 @@ timeout marks it `failed`.
 
 Remaining constraints:
 
-- The API process must be able to reach a Docker daemon. The stock
-  `docker-compose.yml` backend does not mount `/var/run/docker.sock` (that would
-  effectively grant the backend root-equivalent host access), so artifact
-  execution returns 503 in that stack unless a Docker endpoint is supplied.
+- The API process must be able to reach a Docker daemon. On the host it calls
+  the Docker CLI directly. In Docker Compose the API delegates execution over
+  `SANDBOX_RUNNER_URL=http://sandbox-runner:9000` to the internal
+  `sandbox-runner` sidecar, which is the only container mounting
+  `/var/run/docker.sock`; the `backend` container has the Docker CLI but no
+  socket mount. The runner has no published port and accepts only source code
+  on `POST /run`, applying the fixed isolation command. It has no endpoint
+  authentication of its own, relying on compose network isolation; if exposed
+  beyond that network it would need an auth layer. Execution returns 503 when
+  the runner, Docker daemon or image is unavailable.
 - Only Python artifacts are supported; other languages return 422.
 - Execution output is returned to the caller and status/exit metadata is written
   to `audit_log`, but output is not persisted on the artifact row.
@@ -77,8 +83,12 @@ explicitly (`NO_TENANT_READ_POLICY`) rather than skipping it silently.
 
 ## 5. The database is a local development instance, not a deployment
 
-- PostgreSQL 16 runs on `localhost:5433` with a development password.
-- `docker-compose.yml` has never been run end to end (see §1).
+- PostgreSQL 16 runs on `localhost:5433` with a development password for the
+  local test setup.
+- `docker-compose.yml` is a local development stack, verified end to end on
+  Docker Desktop 29.10.1 with the sandbox-runner sidecar (see
+  `docs/docker.md`), but it uses development secrets, publishes ports to the
+  host and is not a production deployment.
 - The migration has been verified against a fresh database, but not against a
   production-grade one.
 - No backup, no connection pooling under load, no TLS.

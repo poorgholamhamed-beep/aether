@@ -40,7 +40,7 @@ result depends on test ordering is worth nothing.
 ## Current result
 
 ```
-281 passed
+283 passed
 ```
 
 Run against PostgreSQL 16 on `localhost:5433` with the `aether-sandbox:latest`
@@ -52,7 +52,13 @@ tests skip; without the sandbox image the Docker-backed tests skip.
 See `docs/LIMITATIONS.md`. `tests/test_sandbox.py` covers the sandbox contract:
 the `docker run` command carries every isolation flag, missing Docker/image
 fails closed instead of falling back to the host, real container runs enforce
-non-root/read-only/no-network/timeout behavior, and the API enforces tenant
-ownership and `unvalidated → validated/failed` status transitions. It does not
-prove that sandboxed code is scientifically correct, and the stock compose
-backend cannot reach a Docker daemon.
+non-root/read-only/no-network/timeout behavior, runner-sidecar delegation works
+and an unreachable runner fails closed, and the API enforces tenant ownership
+and `unvalidated → validated/failed` status transitions. It does not prove that
+sandboxed code is scientifically correct.
+
+In Docker Compose the `sandbox-runner` sidecar is the only container with the
+host Docker socket and no published port; the backend talks to it over the
+private compose network. The runner endpoint has no authentication beyond that
+network isolation; if it is exposed beyond the compose network, add an auth
+layer.

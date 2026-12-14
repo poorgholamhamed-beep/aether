@@ -15,12 +15,12 @@ every finished experiment produces an immutable, hashed evidence record.
 | **0 — Decision & evidence contract** | Done. Design note, pure modules |
 | **1 — Foundation: auth, tenancy, schema** | Done and verified against PostgreSQL 16 |
 | **2 — AI assistant with RAG** | Done. BM25 retrieval over a seeded Qiskit corpus, answers that cite every claim and refuse when unsupported, conversation storage, versioned code artifacts |
-| 3 — Controlled execution sandbox + Aer adapter | Done. Aer adapter and hardware-backend refusal, plus a container sandbox that runs Python artifacts with no network, read-only root, dropped capabilities, non-root user and resource limits; refuses with 503 when Docker/image is unavailable |
+| 3 — Controlled execution sandbox + Aer adapter | Done. Aer adapter and hardware-backend refusal, plus a container sandbox that runs Python artifacts with no network, read-only root, dropped capabilities, non-root user and resource limits; in Docker Compose the API delegates to an internal `sandbox-runner` sidecar and refuses with 503 when the runner, Docker or image is unavailable |
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 
-281 tests pass against PostgreSQL 16 with the sandbox Docker image available (no
+283 tests pass against PostgreSQL 16 with the sandbox Docker image available (no
 xfail markers remain). `docs/test-report.md` is an independent validation report
 over the scientific contract and the technical surface. See `docs/validation.md` for what each
 gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
@@ -30,7 +30,7 @@ gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not 
 ```
 aether/
 ├── DECISION_AND_EVIDENCE.md      # normative contract for decisions and evidence
-├── docker-compose.yml            # postgres(pgvector) + redis + migrate + backend + worker
+├── docker-compose.yml            # postgres(pgvector) + redis + migrate + sandbox-runner + backend + worker
 ├── infra/init/01_app_role.sql    # the non-owner role RLS depends on
 ├── demo.py                       # end-to-end decision + evidence record
 ├── docs/
@@ -48,9 +48,9 @@ aether/
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
-    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum, sandbox
+    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum, sandbox, sandbox_runner
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 281 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 283 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -67,7 +67,7 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 196 passed, 85 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 198 passed, 85 skipped
 ```
 
 ### Sandbox image (artifact execution)
@@ -76,9 +76,14 @@ cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 1
 docker build -t aether-sandbox:latest backend/sandbox
 ```
 
-Artifact execution requires this image and a reachable Docker daemon; without
-either, `POST /api/v1/assistant/conversations/{id}/artifacts/{artifact_id}/execute`
-returns 503 and leaves the artifact `unvalidated`.
+Artifact execution requires this image and a reachable Docker daemon or
+sandbox runner; without them,
+`POST /api/v1/assistant/conversations/{id}/artifacts/{artifact_id}/execute`
+returns 503 and leaves the artifact `unvalidated`. On the host the backend
+invokes Docker directly. In Docker Compose, the backend delegates to the
+internal `sandbox-runner` sidecar via `SANDBOX_RUNNER_URL`; only that sidecar
+mounts `/var/run/docker.sock` (it publishes no port outside the compose
+network), while the backend has the Docker CLI but no socket mount.
 
 ### Integration tests (needs PostgreSQL)
 
@@ -86,7 +91,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 281 passed
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 283 passed
 ```
 
 ## The contract in one screen
@@ -133,11 +138,12 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 
 - **Sandbox requires Docker and supports Python only.** The API spawns disposable
   containers from `aether-sandbox:latest` with no network, read-only rootfs,
-  dropped capabilities, non-root user and resource limits. The stock
-  `docker-compose.yml` backend does not mount `/var/run/docker.sock` (that would
-  be root-equivalent), so artifact execution returns 503 in that stack. Execution
-  output is returned to the caller but not persisted on the artifact row; see
-  `docs/LIMITATIONS.md` §1.
+  dropped capabilities, non-root user and resource limits. In `docker-compose.yml`
+  the backend delegates to the internal `sandbox-runner` sidecar, the only
+  service mounting `/var/run/docker.sock`; the backend has the Docker CLI but no
+  socket mount, and the runner publishes no port. Execution output is returned
+  to the caller but not persisted on the artifact row; see `docs/LIMITATIONS.md`
+  §1.
 - **No RQ worker running.** Jobs execute inline by default
   (`run_jobs_inline = true`) so the API works with no Redis; `app/worker.py`
   holds the queue path, which has not been run under load.
@@ -152,6 +158,7 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 - **The assistant runs without a language model** unless `LLM_API_KEY` is set.
   Without it, answers are quotations from the corpus — grounded and cited, but not
   explanatory.
-- **Docker is not installed** here, so `docker-compose.yml` has not been run
-  end to end. Its shape is verified only in that the migration it invokes works
-  against a local server.
+- **The compose stack is a local development setup.** It has been verified end
+  to end on Docker Desktop 29.10.1 (`docs/docker.md`), including the
+  `sandbox-runner` sidecar, but it publishes development ports, uses development
+  secrets and is not a production deployment.

@@ -3,7 +3,15 @@
 # The application role (`aether_app`) is deliberately NOT the table owner:
 # PostgreSQL skips Row Level Security for a table's owner, so running the app as
 # the owner would silently disable every isolation policy.
+#
+# The Docker CLI is included for the internal `sandbox-runner` sidecar (the only
+# service that receives the Docker socket). The backend API itself has no socket
+# mount and reaches the runner over HTTP when SANDBOX_RUNNER_URL is set.
+FROM docker:29-cli AS dockercli
+
 FROM python:3.12-slim
+
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

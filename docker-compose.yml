@@ -44,6 +44,21 @@ services:
       postgres:
         condition: service_healthy
 
+  sandbox-runner:
+    build: ./backend
+    container_name: aether-sandbox-runner
+    # The runner is the only service with host Docker access. It only accepts
+    # source code on POST /run and always applies the fixed isolation command;
+    # the API container has no Docker CLI/socket mount.
+    user: "0:0"
+    environment:
+      SANDBOX_IMAGE: aether-sandbox:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./backend:/app
+    command: python -m app.services.sandbox_runner
+    # No published port: reachable only on the compose network.
+
   backend:
     build: ./backend
     container_name: aether-backend
@@ -52,6 +67,8 @@ services:
       DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+      SANDBOX_IMAGE: aether-sandbox:latest
+      SANDBOX_RUNNER_URL: http://sandbox-runner:9000
       # Queue mode: the worker container consumes the approved job. Inline
       # execution is the default so the API also works with no Redis, but a
       # worker sitting beside it would then never receive anything.
@@ -63,6 +80,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      sandbox-runner:
+        condition: service_started
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     volumes:
       - ./backend:/app
@@ -75,6 +94,8 @@ services:
       DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+      SANDBOX_IMAGE: aether-sandbox:latest
+      SANDBOX_RUNNER_URL: http://sandbox-runner:9000
     depends_on:
       migrate:
         condition: service_completed_successfully

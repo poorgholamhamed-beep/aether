@@ -19,9 +19,12 @@ the container.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 import uuid
 from dataclasses import dataclass
 
@@ -211,10 +214,90 @@ def run_python(
     )
 
 
+def _result_from_payload(payload: dict) -> SandboxResult:
+    exit_code = payload.get("exit_code")
+    if exit_code is not None and (
+        isinstance(exit_code, bool) or not isinstance(exit_code, int)
+    ):
+        raise ValueError("exit_code must be an integer or null")
+    duration_ms = payload.get("duration_ms")
+    if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
+        raise ValueError("duration_ms must be an integer")
+    return SandboxResult(
+        exit_code=exit_code,
+        stdout=str(payload.get("stdout") or ""),
+        stderr=str(payload.get("stderr") or ""),
+        timed_out=bool(payload.get("timed_out")),
+        duration_ms=duration_ms,
+    )
+
+
+def execute_python(
+    source: str,
+    *,
+    runner_url: str | None = None,
+    image: str | None = None,
+    timeout_seconds: int | None = None,
+    memory_mb: int | None = None,
+    cpus: float | None = None,
+    docker_binary: str = "docker",
+) -> SandboxResult:
+    """Execute source locally through Docker, or through the configured runner.
+
+    The compose stack sets ``SANDBOX_RUNNER_URL`` so the API process never needs
+    the Docker socket; host development leaves it unset and runs Docker directly.
+    A runner that cannot be reached is treated exactly like an unavailable local
+    Docker daemon: fail closed with ``SandboxUnavailable``.
+    """
+    resolved_url = settings.sandbox_runner_url if runner_url is None else runner_url
+    if not resolved_url:
+        return run_python(
+            source,
+            image=image,
+            timeout_seconds=timeout_seconds,
+            memory_mb=memory_mb,
+            cpus=cpus,
+            docker_binary=docker_binary,
+        )
+
+    resolved_timeout = timeout_seconds or settings.sandbox_timeout_seconds
+    request = urllib.request.Request(
+        resolved_url.rstrip("/") + "/run",
+        data=json.dumps({"source": source}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=resolved_timeout + 15) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = _decode(exc.read()).strip()
+        try:
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                detail = str(parsed["error"])
+        except (TypeError, ValueError):
+            pass
+        raise SandboxUnavailable(
+            f"sandbox runner refused execution (HTTP {exc.code}): {detail or 'no detail'}"
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise SandboxUnavailable(f"sandbox runner is unavailable: {exc}") from exc
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("runner response is not an object")
+        return _result_from_payload(payload)
+    except (UnicodeDecodeError, TypeError, ValueError) as exc:
+        raise SandboxUnavailable(f"sandbox runner returned an invalid result: {exc}") from exc
+
+
 __all__ = [
     "MAX_OUTPUT_BYTES",
     "SandboxResult",
     "SandboxUnavailable",
     "build_command",
+    "execute_python",
     "run_python",
 ]

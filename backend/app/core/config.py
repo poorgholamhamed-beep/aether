@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     sandbox_timeout_seconds: int = 30
     sandbox_memory_mb: int = 512
     sandbox_cpus: float = 1.0
+    # Optional internal sidecar URL. When set, artifact execution is delegated
+    # to that runner instead of invoking Docker from the API process; this is how
+    # the compose stack works without giving the API container the Docker socket.
+    sandbox_runner_url: str | None = None
 
     @property
     def is_production(self) -> bool:

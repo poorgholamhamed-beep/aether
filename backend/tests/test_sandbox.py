@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
+import urllib.error
 
 import pytest
 
 from app.core.config import settings
-from app.services import sandbox
+from app.services import sandbox, sandbox_runner
 from app.services.sandbox import SandboxUnavailable
 from tests.conftest import requires_db
 
@@ -140,6 +142,46 @@ def test_timeout_reports_timeout_and_removes_container(monkeypatch):
     assert "partial out" in result.stdout
     assert "partial err" in result.stderr
     assert any(cmd[1] == "rm" and "--force" in cmd for cmd in calls)
+
+
+def test_execute_python_delegates_to_runner_sidecar(monkeypatch):
+    seen = {}
+
+    def fake_run_python(source):
+        seen["source"] = source
+        return sandbox.SandboxResult(
+            exit_code=0, stdout="from runner", stderr="", timed_out=False, duration_ms=7
+        )
+
+    monkeypatch.setattr(sandbox_runner, "run_python", fake_run_python)
+    server = sandbox_runner.SandboxRunnerServer(
+        ("127.0.0.1", 0), sandbox_runner.SandboxRunnerHandler
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = sandbox.execute_python(
+            "print('delegated')",
+            runner_url=f"http://127.0.0.1:{server.server_address[1]}",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert seen["source"] == "print('delegated')"
+    assert result.exit_code == 0
+    assert result.stdout == "from runner"
+    assert result.duration_ms == 7
+
+
+def test_unreachable_runner_fails_closed(monkeypatch):
+    def fake_urlopen(*_args, **_kwargs):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(sandbox.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SandboxUnavailable, match="unavailable"):
+        sandbox.execute_python("print('x')", runner_url="http://127.0.0.1:9")
 
 
 # --------------------------------------------------------------------------- #
@@ -304,7 +346,7 @@ def test_artifact_execution_fails_closed_when_sandbox_unavailable(client, regist
     def unavailable(*_args, **_kwargs):
         raise SandboxUnavailable("Docker daemon is unavailable")
 
-    monkeypatch.setattr("app.api.assistant.run_python", unavailable)
+    monkeypatch.setattr("app.api.assistant.execute_python", unavailable)
 
     response = client.post(f"{base}/execute", headers=account["headers"])
     assert response.status_code == 503

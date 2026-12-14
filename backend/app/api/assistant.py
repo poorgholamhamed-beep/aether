@@ -21,7 +21,7 @@ from app.core.database import bind_tenant, get_session
 from app.models import AuditLog, CodeArtifact, Conversation, Message
 from app.services.assistant import answer as build_answer
 from app.services.retrieval import Passage, retrieve
-from app.services.sandbox import SandboxUnavailable, run_python
+from app.services.sandbox import SandboxUnavailable, execute_python
 
 logger = logging.getLogger("aether.assistant")
 router = APIRouter(prefix="/assistant", tags=["assistant"])
@@ -411,7 +411,7 @@ def execute_artifact(
         )
 
     try:
-        result = run_python(artifact.source)
+        result = execute_python(artifact.source)
     except SandboxUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
