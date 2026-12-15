@@ -19,9 +19,9 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
-| **7 — Learning advisor** | In progress. Deterministic historical-average advisor and numeric feature allow-list are implemented offline; no live experiment integration or learned-model activation yet |
+| **7 — Learning advisor** | In progress. Historical-average and offline contextual-bandit candidates use synthetic-only data and held-out evaluation; no live experiment integration or model activation |
 
-305 tests cover the platform. In this sandbox, 208 pass and 97 skip: most require
+310 tests cover the platform. In this sandbox, 213 pass and 97 skip: most require
 PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
 PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
 the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
@@ -34,7 +34,7 @@ surface. See `docs/validation.md` for what each gate covers and
 
 The advisor recommends candidate settings only; it does not create quality,
 cost, or runtime evidence, edit constraints, approve experiments, or queue
-quantum jobs. The first implementation ranks historically observed configurations
+quantum jobs. The initial implementation ranks historically observed configurations
 by mean reward and resolves ties deterministically from the supplied seed. Its
 action space is limited to `depth`, `shots`, and the already-supported Aer backend;
 optimizer and initial-parameter strategies remain unsupported until the execution
@@ -42,20 +42,30 @@ runner implements them. Advisor features are numeric and allow-listed so names,
 notes, source code, and other free text cannot enter advisor features. A synthetic
 data worker now generates seeded MaxCut samples over four supported QAOA settings,
 stores a versioned reward-policy description, and hashes the canonical dataset.
-The first generated dataset is still synthetic-only and is not yet a trained or
-activated model.
+The offline trainer fits a per-action ridge contextual bandit using allow-listed
+numeric features, splits by graph instance to prevent train/hold-out leakage, and
+reports held-out reward against the historical-average and seeded-random baselines.
+The cost/runtime terms are synthetic dimensionless proxies, not USD or seconds;
+these metrics are not quality/cost/runtime evidence. A performance-gate pass still
+leaves the candidate inactive: model registry, full
+regression gate, and administrative approval are not implemented. The decision
+engine remains unchanged and the sole experiment approval authority.
 
-Run the worker from `backend/`:
+Run the generator and trainer from `backend/`:
 
 ```sh
 python -m app.workers.generate_training_data \
   --instances 12 --seed 7 --output ../artifacts/phase7-training.json
+python -m app.workers.train_advisor \
+  --input ../artifacts/phase7-training.json \
+  --output ../artifacts/phase7-advisor-candidate.json --seed 23
 ```
 
 Its progress logs report instance/sample counts and the final dataset hash; they do
-not log graph features or free text. The next step is a held-out evaluation harness
-and then offline contextual-bandit training, both gated against the historical
-average baseline.
+not log graph features or free text. Training logs report aggregate held-out
+metrics and the candidate hash, not feature values or free text. The trainer accepts
+only hash-verified synthetic datasets and writes a deterministic inactive candidate
+artifact; it never writes to the database or modifies experiment decisions.
 
 ## Layout
 
@@ -81,9 +91,9 @@ aether/
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
     │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, sandbox
-    │   └── workers/      # quantum job worker and synthetic Phase 7 data generator
+    │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 305 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 310 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -100,7 +110,7 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 194 passed, 97 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 213 passed, 97 skipped
 ```
 
 ### Sandbox image (artifact execution)
