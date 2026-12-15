@@ -1,4 +1,4 @@
-﻿# Limitations
+# Limitations
 
 This document is part of Phase 6. It exists because a system that reports what it
 cannot do is more useful than one that quietly guesses.
@@ -77,6 +77,7 @@ a permissive policy is an extra defence layer.
 No endpoint exposes audit rows to tenants yet — that remains future work — but
 the policy is in place so it can be added safely. The isolation is covered by
 `tests/test_rls.py` (`test_audit_log_*`).
+
 ## 5. The database is a local development instance, not a deployment
 
 - PostgreSQL 16 runs on `localhost:5433` with a development password for the

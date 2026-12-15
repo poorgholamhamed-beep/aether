@@ -40,7 +40,7 @@ result depends on test ordering is worth nothing.
 ## Current result
 
 ```
-283 passed
+290 passed
 ```
 
 Run against PostgreSQL 16 on `localhost:5433` with the `aether-sandbox:latest`

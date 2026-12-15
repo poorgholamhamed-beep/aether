@@ -11,7 +11,7 @@ and registration auditing. The gap was documented in docs/LIMITATIONS.md §4.
 
 This migration closes the gap:
   - Enables RLS and FORCE ROW LEVEL SECURITY on audit_log.
-  - Adds a SELECT-only policy so a tenant can read its own rows.
+  - Adds a SELECT policy so a tenant can read its own rows.
   - Adds an INSERT policy so the app role can still write rows under tenant context.
   - Does NOT add UPDATE or DELETE policies: the append-only trigger already blocks
     those at the trigger level; the absence of a permissive policy is an
@@ -24,7 +24,6 @@ only when the role exists.
 from __future__ import annotations
 
 from alembic import op
-import sqlalchemy as sa
 
 
 revision = "0002_audit_log_rls"
@@ -79,3 +78,4 @@ def downgrade() -> None:
     op.execute("DROP POLICY IF EXISTS audit_log_tenant_write ON audit_log")
     op.execute("DROP POLICY IF EXISTS audit_log_tenant_read ON audit_log")
     op.execute("ALTER TABLE audit_log DISABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE audit_log NO FORCE ROW LEVEL SECURITY")

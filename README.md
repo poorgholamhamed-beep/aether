@@ -20,7 +20,7 @@ every finished experiment produces an immutable, hashed evidence record.
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 
-283 tests pass against PostgreSQL 16 with the sandbox Docker image available (no
+290 tests pass against PostgreSQL 16 with the sandbox Docker image available (no
 xfail markers remain). `docs/test-report.md` is an independent validation report
 over the scientific contract and the technical surface. See `docs/validation.md` for what each
 gate covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
@@ -50,7 +50,7 @@ aether/
     │   ├── seed/         # the shared documentation corpus
     │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum, sandbox, sandbox_runner
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 283 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 290 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -91,7 +91,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 283 passed
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 290 passed
 ```
 
 ## The contract in one screen
