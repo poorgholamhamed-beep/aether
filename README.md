@@ -23,12 +23,11 @@ every finished experiment produces an immutable, hashed evidence record.
 | **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate; its candidate remains inactive pending regression review and administrative approval |
 
 348 tests cover the platform. Without a database, 251 pass and 97 skip; against
-PostgreSQL 16, the Phase 0–6 baseline was 285 passed and 6 sandbox-container tests
-skipped (all 291 passed with the image). The updated suite has not yet been fully
-rerun against PostgreSQL. `docs/test-report.md` is an independent validation report
-over the scientific contract and the technical surface. See `docs/validation.md` for
-what each gate covers and `docs/LIMITATIONS.md` for what the system deliberately
-does not do.
+PostgreSQL 16, 320 pass and 6 skip (sandbox-container tests require the
+`aether-sandbox:latest` Docker image). No xfail markers remain.
+`docs/test-report.md` is an independent validation report over the scientific
+contract and the technical surface. See `docs/validation.md` for what each gate
+covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
 ### Phase 7 boundary
 
@@ -149,7 +148,7 @@ aether/
     │   ├── services/     # decision_engine, evidence, advisor, optimizer_events, baseline, retrieval, assistant, quantum, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 348 tests: unit, integration, isolation, validation, sandbox, advisor
+    └── tests/            # 364 tests: unit, integration, isolation, validation, sandbox, advisor, optimizer-db
 ```
 
 ## Run it

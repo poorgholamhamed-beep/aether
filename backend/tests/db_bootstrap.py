@@ -169,6 +169,29 @@ def apply_policies(engine: Engine) -> None:
         for statement in filter(None, (s.strip() for s in _AUDIT_LOG_POLICIES.split(";"))):
             conn.execute(text(statement))
 
+        # optimizer_run_events append-only trigger (mirrors migration 0004).
+        # Uses its own function so the error message names the table explicitly.
+        conn.execute(text(
+            """
+            CREATE OR REPLACE FUNCTION reject_optimizer_event_mutation()
+            RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION 'optimizer_run_events rows are append-only';
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        ))
+        conn.execute(text(
+            "DROP TRIGGER IF EXISTS optimizer_run_events_append_only ON optimizer_run_events"
+        ))
+        conn.execute(text(
+            """
+            CREATE TRIGGER optimizer_run_events_append_only
+            BEFORE UPDATE OR DELETE ON optimizer_run_events
+            FOR EACH ROW EXECUTE FUNCTION reject_optimizer_event_mutation()
+            """
+        ))
+
         # Scoped login lookup (mirrors migration 0003). Test app roles receive
         # EXECUTE explicitly in their fixtures, as aether_app does in production.
         conn.execute(text(_AUTH_LOOKUP_FUNCTION))
@@ -202,6 +225,7 @@ _CHECKS: tuple[tuple[str, str, str], ...] = (
     ("decisions", "ck_decisions_outcome", "outcome in ('APPROVED','REJECTED','INCONCLUSIVE')"),
     ("evidence_records", "ck_evidence_status", "status in ('DRAFT','FINALIZED')"),
     ("users", "ck_users_role", "role in ('owner','admin','researcher','viewer')"),
+    ("optimizer_run_events", "ck_optimizer_event_sequence", "sequence >= 1"),
 )
 
 
