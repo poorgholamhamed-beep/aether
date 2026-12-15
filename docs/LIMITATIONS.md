@@ -96,9 +96,14 @@ the policy is in place so it can be added safely. The isolation is covered by
   silently simulated (`app/services/quantum.py`), but no hardware adapter exists.
 - The noise model is declared and fixed (`READOUT_ERROR = 0.02`, per-gate error
   rates registered explicitly). It is not calibrated from a device.
-- Jobs run inline by default (`run_jobs_inline = True`). The Redis/RQ path exists
-  in `app/worker.py` but has not been run under load, and Redis is not installed
-  on the development machine.
+- Jobs run inline by default (`run_jobs_inline = True`). The Redis/RQ worker path
+  is now fully tested: `enqueue()` pushes the correct args, records the RQ id on
+  the job row, and soft-fails when Redis is unreachable; `execute_quantum_job()`
+  binds the tenant before reading the job row; queue-mode submit returns HTTP 200
+  with a "queued" detail and leaves the job `QUEUED`; a fake end-to-end run
+  confirms the worker executes the job and finalizes evidence. The worker has
+  not been run under load against a production Redis instance. Redis is not
+  installed on the development machine; use `docker compose up` for the full stack.
 
 ## 7. The decision engine's quality gate can be unreachable
 
