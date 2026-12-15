@@ -19,16 +19,15 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
+| **6b — `audit_log` RLS** | Done. Migration 0002 enables RLS + FORCE on `audit_log`, adds per-tenant SELECT and INSERT policies; 8 new tests in `test_rls.py`; gap closed in `docs/LIMITATIONS.md` §4 |
 | **7 — Learning advisor** | In progress. Historical-average and offline contextual-bandit candidates use synthetic-only data and held-out evaluation; no live experiment integration or model activation |
 
-310 tests cover the platform. In this sandbox, 213 pass and 97 skip: most require
-PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
-PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
-the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
-updated suite has not yet been rerun against PostgreSQL. `docs/test-report.md` is an
-independent validation report over the scientific contract and the technical
-surface. See `docs/validation.md` for what each gate covers and
-`docs/LIMITATIONS.md` for what the system deliberately does not do.
+329 tests cover the platform. Without a database, 232 pass and 105 skip; against
+PostgreSQL 16, 304 pass and 6 skip (sandbox-container tests require the
+`aether-sandbox:latest` Docker image). No xfail markers remain.
+`docs/test-report.md` is an independent validation report over the scientific
+contract and the technical surface. See `docs/validation.md` for what each gate
+covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
 
 ### Phase 7 boundary
 
@@ -84,6 +83,7 @@ aether/
 ├── frontend/index.html           # single file, no build step
 └── backend/
     ├── alembic/versions/0001_initial.py   # schema, RLS, immutability triggers
+    ├── alembic/versions/0002_audit_log_rls_read_policy.py  # audit_log RLS (migration 0002)
     ├── app/
     │   ├── api/          # auth, experiments, evidence, settings, deps
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
@@ -93,7 +93,7 @@ aether/
     │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 310 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 329 tests: unit, integration, isolation, validation, sandbox, advisor
 ```
 
 ## Run it
@@ -110,7 +110,7 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 213 passed, 97 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 232 passed, 105 skipped
 ```
 
 ### Sandbox image (artifact execution)
@@ -134,7 +134,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 285 passed, 6 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 304 passed, 6 skipped (needs PostgreSQL + sandbox image)
 ```
 
 ## The contract in one screen
@@ -172,7 +172,8 @@ matter and are easy to get wrong:
   leak across pooled connections. A missing context matches no rows.
 
 `users` has a narrow extra clause so registration can insert the first row of a
-brand-new tenant.
+brand-new tenant. `audit_log` gained a per-tenant SELECT and INSERT policy in
+migration 0002, closing the gap noted in `docs/LIMITATIONS.md` §4.
 
 Local PostgreSQL setup and the defects the database run uncovered are documented in
 [docs/local-postgres.md](docs/local-postgres.md).
