@@ -168,8 +168,17 @@ def generate_dataset(
 
     rng = random.Random(seed)
     samples: list[dict[str, Any]] = []
+    seen_instance_hashes: set[str] = set()
+    duplicate_graph_retries = 0
     for instance_index in range(instances):
-        problem = make_synthetic_problem(rng, min_nodes=min_nodes, max_nodes=max_nodes)
+        for _ in range(1000):
+            problem = make_synthetic_problem(rng, min_nodes=min_nodes, max_nodes=max_nodes)
+            if problem["instance_hash"] not in seen_instance_hashes:
+                seen_instance_hashes.add(problem["instance_hash"])
+                break
+            duplicate_graph_retries += 1
+        else:
+            raise ValueError("could not generate a unique graph instance after 1000 attempts")
         baseline = exact_maxcut(problem)
         features = extract_state_features(problem, DEFAULT_CONSTRAINTS, baseline)
         n_edges = len(problem["edges"])
@@ -221,10 +230,11 @@ def generate_dataset(
             sample = {"sample_id": digest(sample_core), **sample_core}
             samples.append(sample)
         logger.info(
-            "synthetic instance complete index=%d/%d sample_count=%d",
+            "synthetic instance complete index=%d/%d sample_count=%d duplicate_graph_retries=%d",
             instance_index + 1,
             instances,
             len(samples),
+            duplicate_graph_retries,
         )
 
     payload: dict[str, Any] = {

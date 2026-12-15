@@ -19,9 +19,9 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
-| **7 — Learning advisor and monitored execution** | In progress. Historical-average and offline contextual-bandit candidates use synthetic-only data; an opt-in bounded QAOA angle search now streams durable run progress. Larger held-out evaluation and model activation remain pending |
+| **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate; its candidate remains inactive pending regression review and administrative approval |
 
-347 tests cover the platform. In this sandbox, 250 pass and 97 skip: most require
+348 tests cover the platform. In this sandbox, 251 pass and 97 skip: most require
 PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
 PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
 the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
@@ -45,10 +45,13 @@ The offline trainer fits a per-action ridge contextual bandit using allow-listed
 numeric features, splits by graph instance to prevent train/hold-out leakage, and
 reports held-out reward against the historical-average and seeded-random baselines.
 The cost/runtime terms are synthetic dimensionless proxies, not USD or seconds;
-these metrics are not quality/cost/runtime evidence. A performance-gate pass still
-leaves the candidate inactive: model registry, full
-regression gate, and administrative approval are not implemented. The decision
-engine remains unchanged and the sole experiment approval authority.
+these metrics are not quality/cost/runtime evidence. The 120-graph held-out run
+compared 30 unseen graphs against both baselines and cleared its improvement gate.
+The candidate remains inactive. Its regression suite is unrun, and administrative
+approval is still required. The decision engine remains unchanged and the sole
+experiment approval authority. See
+[the Phase 7 evaluation record](docs/phase7-heldout-evaluation.md) for seeds,
+hashes, split sizes, and aggregate metrics.
 
 ### Live QAOA monitor and bounded search
 
@@ -169,7 +172,7 @@ aether/
     │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, optimizer events, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 347 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 348 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -190,7 +193,7 @@ python -m venv .venv
 cd backend
 # Linux/macOS: ../.venv/bin/python -m pytest tests -o addopts="" -q
 # Windows:     ..\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q
-# Current sandbox result: 250 passed, 97 skipped
+# Current sandbox result: 251 passed, 97 skipped
 ```
 
 ### Sandbox image (artifact execution)
