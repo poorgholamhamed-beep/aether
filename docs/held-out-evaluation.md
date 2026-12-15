@@ -42,10 +42,10 @@ Run from `backend/` with the project's development environment:
 ```sh
 python -m app.workers.generate_training_data \
   --instances 120 --seed 73 \
-  --output ../artifacts/phase7-training-120-seed73.json
+  --output ../artifacts/training-data-120-seed73.json
 python -m app.workers.train_advisor \
-  --input ../artifacts/phase7-training-120-seed73.json \
-  --output ../artifacts/phase7-advisor-candidate-120-graphs.json \
+  --input ../artifacts/training-data-120-seed73.json \
+  --output ../artifacts/advisor-candidate-120-graphs.json \
   --seed 29 --test-fraction 0.25
 ```
 
@@ -56,4 +56,4 @@ The generator now resamples duplicate graph hashes, with a limit of 1,000 attemp
 The earlier small evaluation used 12 graphs, 48 action samples, and 3 held-out graphs. It failed the held-out performance gate. The current run expands the dataset tenfold and the holdout tenfold. It does not change any model activation safeguard.
 
 
-The retained dataset is [`artifacts/phase7-training-120-seed73.json`](../artifacts/phase7-training-120-seed73.json). The inactive candidate is [`artifacts/phase7-advisor-candidate-120-graphs.json`](../artifacts/phase7-advisor-candidate-120-graphs.json). The complete sanitized progress and training log is [`phase7-heldout-evaluation.log`](phase7-heldout-evaluation.log).
+The retained dataset is [`artifacts/training-data-120-seed73.json`](../artifacts/training-data-120-seed73.json). The inactive candidate is [`artifacts/advisor-candidate-120-graphs.json`](../artifacts/advisor-candidate-120-graphs.json). The complete sanitized progress and training log is [`held-out-evaluation.log`](held-out-evaluation.log).

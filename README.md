@@ -50,7 +50,7 @@ compared 30 unseen graphs against both baselines and cleared its improvement gat
 The candidate remains inactive. Its regression suite is unrun, and administrative
 approval is still required. The decision engine remains unchanged and the sole
 experiment approval authority. See
-[the Phase 7 evaluation record](docs/phase7-heldout-evaluation.md) for seeds,
+[the held-out evaluation record](docs/held-out-evaluation.md) for seeds,
 hashes, split sizes, and aggregate metrics.
 
 ### Live QAOA monitor and bounded search
@@ -132,10 +132,10 @@ Run the generator and trainer from `backend/`:
 
 ```sh
 python -m app.workers.generate_training_data \
-  --instances 12 --seed 7 --output ../artifacts/phase7-training.json
+  --instances 12 --seed 7 --output ../artifacts/training-data.json
 python -m app.workers.train_advisor \
-  --input ../artifacts/phase7-training.json \
-  --output ../artifacts/phase7-advisor-candidate.json --seed 23
+  --input ../artifacts/training-data.json \
+  --output ../artifacts/advisor-candidate.json --seed 23
 ```
 
 Its progress logs report instance/sample counts and the final dataset hash; they do

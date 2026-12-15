@@ -120,9 +120,9 @@
 2026-12-15 21:44:38,122 INFO aether.advisor.synthetic synthetic instance complete index=118/120 sample_count=472 duplicate_graph_retries=1
 2026-12-15 21:44:38,139 INFO aether.advisor.synthetic synthetic instance complete index=119/120 sample_count=476 duplicate_graph_retries=1
 2026-12-15 21:44:38,149 INFO aether.advisor.synthetic synthetic instance complete index=120/120 sample_count=480 duplicate_graph_retries=1
-2026-12-15 21:44:38,229 INFO aether.advisor.synthetic synthetic dataset complete samples=480 dataset_hash=sha256:0521b6e2c3006dfc3728440de0724b59e30a573358d5c184ce0ad252a205b4ce output=artifacts/phase7-training-120-seed73.json
+2026-12-15 21:44:38,229 INFO aether.advisor.synthetic synthetic dataset complete samples=480 dataset_hash=sha256:0521b6e2c3006dfc3728440de0724b59e30a573358d5c184ce0ad252a205b4ce output=artifacts/training-data-120-seed73.json
 
 === Held-out training ===
 2026-12-15 21:44:38,431 INFO aether.advisor.train starting offline advisor training seed=29 test_fraction=0.250
 2026-12-15 21:44:38,540 INFO aether.advisor.train offline held-out performance gate passed; candidate remains inactive pending regression suite and approval model_hash=sha256:57482cd9f23326bd9ccbcb5a3e6efb213045f05a3301c26fffbb94164ba37e0c improvement=0.354196 baseline=-0.049841 random=-0.386589 held_out=30
-2026-12-15 21:44:38,540 INFO aether.advisor.train offline model candidate written output=artifacts/phase7-advisor-candidate-120-graphs.json
+2026-12-15 21:44:38,540 INFO aether.advisor.train offline model candidate written output=artifacts/advisor-candidate-120-graphs.json
