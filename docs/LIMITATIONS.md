@@ -122,6 +122,10 @@ get from "new experiment" to "approved" without writing a number by hand.
 
 - Login resolves a user by email across tenants. A user may exist in more than
   one tenant; with a single match this is unambiguous, with two it is not.
+  Because login runs before a tenant is known, it uses the narrow
+  `auth_lookup_user_candidates` `SECURITY DEFINER` function rather than widening
+  the `users` policy; the function is revoked from PUBLIC and granted only to
+  `aether_app`.
 - The JWT secret in the development environment is a placeholder. The test suite
   warns that it is below 32 bytes.
 - A password was printed into a chat transcript during development and should be

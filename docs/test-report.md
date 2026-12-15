@@ -12,8 +12,9 @@ New test files:
 > (S05–S10), `ab3d4e8` (S03–S04), `4d4ba45` (S01, S11), `fdbb13e`
 > (S02, S12), and `d045cd6` (T01–T03). All strict `xfail` markers were removed;
 > the full PostgreSQL 16 suite then reported **269 passed, 0 xfailed**. With the
-> Phase 3 sandbox and sandbox-runner sidecar tests added afterwards, the full
-> suite (PostgreSQL + Docker) reports **290 passed**. The original findings below
+> Phase 3 sandbox and sandbox-runner sidecar tests added afterwards, the suite
+> holds 291 tests: 285 pass against PostgreSQL and the six sandbox-container
+> tests pass when the Docker image is available. The original findings below
 > are retained as the audit record, not as the current status. The S03 test's
 > expected interval was updated
 > from Wald to Wilson with explicit owner authorization; all other validation-test

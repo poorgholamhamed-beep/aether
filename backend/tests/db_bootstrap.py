@@ -61,6 +61,30 @@ $$
 """
 
 
+# Scoped login lookup (migration 0003). Login runs before a tenant is known,
+# so an ordinary SELECT on users is hidden by RLS. The function is the only
+# read path the app role gets, and it accepts one exact email only.
+_AUTH_LOOKUP_FUNCTION = """
+CREATE OR REPLACE FUNCTION auth_lookup_user_candidates(p_email text)
+RETURNS TABLE (
+    id uuid,
+    tenant_id uuid,
+    role text,
+    hashed_password text,
+    is_active boolean
+)
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+    SELECT u.id, u.tenant_id, u.role::text, u.hashed_password, u.is_active
+    FROM public.users AS u
+    WHERE lower(u.email) = lower(p_email)
+$$
+"""
+
+
 # audit_log RLS policies (migration 0002).
 # SELECT: a tenant reads only its own rows.
 # INSERT: the app role writes rows inside a tenant context (login, register).
@@ -143,6 +167,13 @@ def apply_policies(engine: Engine) -> None:
         # audit_log RLS read + write policies (mirrors migration 0002).
         for statement in filter(None, (s.strip() for s in _AUDIT_LOG_POLICIES.split(";"))):
             conn.execute(text(statement))
+
+        # Scoped login lookup (mirrors migration 0003). Test app roles receive
+        # EXECUTE explicitly in their fixtures, as aether_app does in production.
+        conn.execute(text(_AUTH_LOOKUP_FUNCTION))
+        conn.execute(
+            text("REVOKE ALL ON FUNCTION auth_lookup_user_candidates(text) FROM PUBLIC")
+        )
 
 
 # --------------------------------------------------------------------------- #

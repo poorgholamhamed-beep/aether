@@ -40,12 +40,13 @@ result depends on test ordering is worth nothing.
 ## Current result
 
 ```
-290 passed
+285 passed, 6 skipped
 ```
 
-Run against PostgreSQL 16 on `localhost:5433` with the `aether-sandbox:latest`
-Docker image available. Without `AETHER_TEST_DATABASE_URL` the database-backed
-tests skip; without the sandbox image the Docker-backed tests skip.
+Run against PostgreSQL 16 on `localhost:5433`. The six skips are the
+sandbox-container tests; with an `aether-sandbox:latest` image available all
+291 pass. Without `AETHER_TEST_DATABASE_URL` the database-backed tests skip;
+without the sandbox image the Docker-backed tests skip.
 
 ## What is not covered
 

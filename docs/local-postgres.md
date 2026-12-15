@@ -33,8 +33,9 @@ AETHER_TEST_DATABASE_URL="postgresql+psycopg://postgres:aether_dev_pg@localhost:
   ../.venv/Scripts/python.exe -m pytest tests -q
 ```
 
-Expected: **126 passed**. Without the variable the suite still runs and reports
-`85 passed, 41 skipped`.
+Expected: **285 passed, 6 skipped**. The six skips are the sandbox-container
+tests, which need the `aether-sandbox:latest` image. Without the variable the
+suite still runs and reports `194 passed, 97 skipped`.
 
 ## Verifying the migration itself
 
@@ -54,8 +55,15 @@ Then grant the application role and exercise the API against it:
 "$PSQL" -h localhost -p 5433 -U postgres -d aether_migrate -c \
   "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aether_app;
    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aether_app;
-   GRANT USAGE ON SCHEMA public TO aether_app;"
+   GRANT USAGE ON SCHEMA public TO aether_app;
+   GRANT EXECUTE ON FUNCTION auth_lookup_user_candidates(text) TO aether_app;"
 ```
+
+Migration 0003 creates `auth_lookup_user_candidates` as `SECURITY DEFINER` so
+login can resolve an email before a tenant context exists. Run Alembic as a
+superuser or `BYPASSRLS` role (`postgres` here), not as `aether_app`: the
+function must be owned by a role that can read `users` past `FORCE ROW LEVEL
+SECURITY`.
 
 ## pgvector
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -69,9 +69,11 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)) 
         hashed_password=hash_password(payload.password),
     )
 
+    # The tenant context must exist before the flush inserts these rows: both
+    # tables enforce tenant isolation, including for the first user of a tenant.
+    bind_tenant(session, tenant.id)
     session.add(tenant)
     session.add(user)
-    bind_tenant(session, tenant.id)
     session.add(
         AuditLog(
             tenant_id=tenant.id,
@@ -92,20 +94,25 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)) 
 @router.post("/login", response_model=TokenPair)
 def login(payload: LoginRequest, session: Session = Depends(get_session)) -> TokenPair:
     # A pooled connection may still carry a previous request's tenant. Login runs
-    # before any tenant is known, so it must start from an empty context: reading
-    # `users` under a stale tenant would answer "invalid email or password" for an
-    # account that exists, and an unknown address could fail with a UUID cast
-    # error instead of a clean 401.
+    # before any tenant is known, so it must start from an empty context.
     clear_context(session)
     email = payload.email.lower()
-    # A user may exist in more than one tenant. Login resolves the tenant from
-    # the account; with a single match this is unambiguous.
-    candidates = session.execute(select(User).where(User.email == email)).scalars().all()
+    # RLS hides users without a tenant context. The scoped function is the only
+    # read path available before login knows which tenant to bind; it returns
+    # candidates for this exact email and nothing else.
+    candidates = session.execute(
+        text(
+            "SELECT id, tenant_id, role, hashed_password, is_active "
+            "FROM auth_lookup_user_candidates(:email)"
+        ),
+        {"email": email},
+    ).mappings().all()
 
     # Compare against every candidate so timing does not reveal which accounts exist.
-    matched: User | None = None
+    matched = None
     for candidate in candidates:
-        if verify_password(payload.password, candidate.hashed_password) and candidate.is_active:
+        password_ok = verify_password(payload.password, candidate["hashed_password"])
+        if password_ok and candidate["is_active"]:
             matched = candidate
 
     if matched is None:
@@ -115,17 +122,25 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)) -> Tok
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    bind_tenant(session, matched.tenant_id)
+    bind_tenant(session, matched["tenant_id"])
+    user = session.execute(select(User).where(User.id == matched["id"])).scalar_one_or_none()
+    if user is None or not user.is_active:  # pragma: no cover - changed mid-login
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     session.add(
         AuditLog(
-            tenant_id=matched.tenant_id,
-            user_id=matched.id,
+            tenant_id=user.tenant_id,
+            user_id=user.id,
             action="user.login",
-            target=str(matched.id),
+            target=str(user.id),
         )
     )
     session.commit()
-    return _token_pair(matched)
+    return _token_pair(user)
 
 
 @router.post("/refresh", response_model=TokenPair)

@@ -118,6 +118,11 @@ def app_role_engine(validation_db):
             text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}")
         )
         conn.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}"))
+        conn.execute(
+            text(
+                f"GRANT EXECUTE ON FUNCTION auth_lookup_user_candidates(text) TO {role}"
+            )
+        )
 
     from sqlalchemy.engine import make_url
 

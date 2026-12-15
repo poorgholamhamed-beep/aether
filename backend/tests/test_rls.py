@@ -77,6 +77,11 @@ def app_role_engine(superuser_engine):
             text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}")
         )
         conn.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}"))
+        conn.execute(
+            text(
+                f"GRANT EXECUTE ON FUNCTION auth_lookup_user_candidates(text) TO {role}"
+            )
+        )
 
     # Rebuild the URL properly rather than string-patching it.
     from sqlalchemy.engine import make_url
