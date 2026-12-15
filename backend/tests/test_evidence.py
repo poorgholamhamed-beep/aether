@@ -16,6 +16,7 @@ from app.services.evidence import (
     canonical_json,
     digest,
     verify_chain,
+    verify_persisted_metadata,
     verify_record,
 )
 
@@ -208,6 +209,54 @@ def test_missing_field_fails_verification():
     del payload["content_hash"]
     with pytest.raises(IntegrityViolation, match="content_hash"):
         verify_record(payload)
+
+
+def test_persisted_metadata_matching_manifest_verifies():
+    payload = record().to_dict()
+    persisted = {
+        field: payload[field]
+        for field in (
+            "experiment_id",
+            "tenant_id",
+            "evidence_version",
+            "policy_version",
+            "parent_hash",
+            "content_hash",
+            "manifest_hash",
+        )
+    }
+    verify_persisted_metadata(payload, persisted)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "experiment_id",
+        "tenant_id",
+        "evidence_version",
+        "policy_version",
+        "parent_hash",
+        "content_hash",
+        "manifest_hash",
+    ],
+)
+def test_persisted_metadata_tampering_fails_verification(field):
+    payload = record().to_dict()
+    persisted = {
+        name: payload[name]
+        for name in (
+            "experiment_id",
+            "tenant_id",
+            "evidence_version",
+            "policy_version",
+            "parent_hash",
+            "content_hash",
+            "manifest_hash",
+        )
+    }
+    persisted[field] = f"tampered:{persisted[field]}"
+    with pytest.raises(IntegrityViolation, match=f"{field} mismatch"):
+        verify_persisted_metadata(payload, persisted)
 
 
 # --------------------------------------------------------------------------- #

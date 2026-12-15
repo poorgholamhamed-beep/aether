@@ -7,6 +7,8 @@ unit suite stays runnable anywhere.
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -70,6 +72,33 @@ def test_refresh_issues_a_new_access_token(client, register):
     )
     assert response.status_code == 200
     assert response.json()["access_token"]
+
+
+def test_refresh_token_is_single_use(client, register):
+    account = register()
+    token = account["tokens"]["refresh_token"]
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": token}).status_code == 200
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": token}).status_code == 401
+
+
+def test_refresh_token_can_be_revoked(client, register):
+    account = register()
+    token = account["tokens"]["refresh_token"]
+    revoked = client.post("/api/v1/auth/revoke", json={"refresh_token": token})
+    assert revoked.status_code == 204
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": token}).status_code == 401
+
+
+def test_concurrent_refresh_consumes_token_once(client, register):
+    account = register()
+    token = account["tokens"]["refresh_token"]
+    gate = Barrier(2)
+    def refresh_once():
+        gate.wait(timeout=10)
+        return client.post("/api/v1/auth/refresh", json={"refresh_token": token})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: refresh_once(), range(2)))
+    assert sorted(response.status_code for response in responses) == [200, 401]
 
 
 def test_refresh_rejects_an_access_token(client, register):
@@ -164,6 +193,43 @@ def test_list_and_get_experiment(client, register):
     assert fetched.json()["id"] == created["id"]
 
 
+def test_bounded_pilot_is_opt_in_idempotent_and_does_not_queue(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    url = f"/api/v1/experiments/{created['id']}/pilot"
+    payload = {"seed": 23, "shots": 64, "depth": 1, "backend": "aer_simulator"}
+    first = client.post(url, json=payload, headers=account["headers"])
+    assert first.status_code == 200, first.text
+    second = client.post(url, json=payload, headers=account["headers"])
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] == first.json()["id"]
+    result = first.json()["result"]
+    assert result["provenance"] == "measured"
+    assert result["measurement"]["shots"] == 64
+    assert result["measurement"]["seed"] == 23
+    assert result["measurement"]["ci95"]
+    assert result["graph_hash"].startswith("sha256:")
+    assert result["parameter_provenance"]["gamma"]
+    assert result["full_run_queued"] is False
+    current = client.get(f"/api/v1/experiments/{created['id']}", headers=account["headers"]).json()
+    estimate = current["specification"]["candidate"]["quality_estimate"]
+    assert estimate["provenance"] == "estimated"
+    assert estimate["source_pilot_id"] == first.json()["id"]
+    assert current["status"] == "DRAFT"
+    jobs = client.get(f"/api/v1/experiments/{created['id']}/jobs", headers=account["headers"])
+    assert jobs.status_code == 200 and jobs.json() == []
+
+
+def test_bounded_pilot_rejects_over_cap(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    response = client.post(
+        f"/api/v1/experiments/{created['id']}/pilot",
+        json={"seed": 2, "shots": 1025, "depth": 1},
+        headers=account["headers"],
+    )
+    assert response.status_code == 422
+
 def test_submit_runs_baseline_and_decides(client, register):
     account = register()
     created = make_experiment(client, account["headers"])
@@ -180,6 +246,22 @@ def test_submit_runs_baseline_and_decides(client, register):
     assert decision["outcome"] == "INCONCLUSIVE"
     assert "I_NO_PILOT" in decision["reason_codes"]
     assert body["job_id"] is None
+
+
+def test_concurrent_submission_creates_one_decision_and_job(client, register):
+    account = register()
+    created = make_experiment(client, account["headers"])
+    gate = Barrier(2)
+    def submit():
+        gate.wait(timeout=10)
+        return client.post(f"/api/v1/experiments/{created['id']}/submit", headers=account["headers"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: submit(), range(2)))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    decision = client.get(f"/api/v1/experiments/{created['id']}/decision", headers=account["headers"])
+    jobs = client.get(f"/api/v1/experiments/{created['id']}/jobs", headers=account["headers"])
+    assert decision.status_code == 200
+    assert len(jobs.json()) == 1
 
 
 def test_submit_twice_is_rejected(client, register):

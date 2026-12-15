@@ -1,0 +1,136 @@
+name: Aether CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+      - name: Install hash-locked development dependencies
+        run: python -m pip install --require-hashes -r backend/requirements-dev.lock
+      - name: Run backend unit and schema tests
+        working-directory: backend
+        run: python -m pytest tests -o addopts='' -q
+
+  backend-integration:
+    name: PostgreSQL, RLS, migration, and sandbox integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: aether
+          POSTGRES_PASSWORD: aether
+          POSTGRES_DB: aether
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aether -d aether"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://aether:aether@localhost:5432/aether
+      AETHER_TEST_DATABASE_URL: postgresql+psycopg://aether:aether@localhost:5432/aether
+      PG_DSN: postgresql://aether:aether@localhost:5432/aether
+      JWT_SECRET: ci-only-test-secret-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose and runner isolation boundary
+        run: |
+          docker compose config --format json > /tmp/aether-compose.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          services = json.loads(Path('/tmp/aether-compose.json').read_text())['services']
+          backend = services['backend']
+          worker = services['worker']
+          runner = services['sandbox-runner']
+          assert any('sandbox-internal' in network for network in backend['networks'])
+          assert all('sandbox-internal' not in network for network in worker['networks'])
+          assert all('sandbox-internal' in network for network in runner['networks'])
+          assert not runner.get('ports')
+          assert sum('/var/run/docker.sock' in
+                     f"{mount.get('source', '')}:{mount.get('target', '')}"
+                     for service in services.values()
+                     for mount in service.get('volumes', [])) == 1
+          print('Compose config valid; only backend shares the isolated runner network.')
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+      - name: Install hash-locked development dependencies
+        run: python -m pip install --require-hashes -r backend/requirements-dev.lock
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Initialize non-owner application role
+        run: psql "$PG_DSN" -v ON_ERROR_STOP=1 -f infra/init/01_app_role.sql
+      - name: Apply all Alembic migrations
+        working-directory: backend
+        run: python -m alembic upgrade head
+      - name: Build disposable sandbox image
+        run: docker build -t aether-sandbox:latest backend/sandbox
+      - name: Run PostgreSQL/RLS and sandbox tests
+        working-directory: backend
+        run: python -m pytest tests -o addopts='' -q --junitxml=pytest-results.xml
+      - name: Fail on unexpected integration skips
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          allowed = set()
+          root = ET.parse("pytest-results.xml").getroot()
+          skipped = []
+          for case in root.iter("testcase"):
+              for item in case.findall("skipped"):
+                  skipped.append((case.get("name", ""), item.get("message", "")))
+          unexpected = [(name, reason) for name, reason in skipped if name not in allowed]
+          if unexpected:
+              for name, reason in unexpected:
+                  print(f"Unexpected skipped integration test: {name}: {reason}")
+              sys.exit(1)
+          print(f"Allowed predeclared conditional skips: {len(skipped)}")
+          PY
+
+  frontend:
+    name: Frontend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test frontend/*.test.js
+
+  dependency-audit:
+    name: Locked dependency vulnerability audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: python -m pip install --disable-pip-version-check pip-audit
+      - name: Audit backend and sandbox locks
+        run: |
+          pip-audit -r backend/requirements.lock
+          pip-audit -r backend/sandbox/requirements.lock

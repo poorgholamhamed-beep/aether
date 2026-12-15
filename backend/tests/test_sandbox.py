@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import urllib.error
+import urllib.request
 
 import pytest
 
@@ -123,17 +125,18 @@ def test_missing_sandbox_image_refuses(monkeypatch):
 
 def test_timeout_reports_timeout_and_removes_container(monkeypatch):
     calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[1] == "run":
-            raise subprocess.TimeoutExpired(
-                cmd, 1, output=b"partial out", stderr=b"partial err"
-            )
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
     monkeypatch.setattr(sandbox, "_ensure_runtime", lambda *a, **k: None)
-    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sandbox,
+        "build_command",
+        lambda **_kwargs: [
+            sys.executable,
+            "-c",
+            "import sys,time; print('partial out', flush=True); "
+            "print('partial err', file=sys.stderr, flush=True); time.sleep(10)",
+        ],
+    )
+    monkeypatch.setattr(sandbox, "_remove_container", lambda *args: calls.append(args))
 
     result = sandbox.run_python("print('hello')", timeout_seconds=1)
 
@@ -141,11 +144,66 @@ def test_timeout_reports_timeout_and_removes_container(monkeypatch):
     assert result.exit_code is None
     assert "partial out" in result.stdout
     assert "partial err" in result.stderr
-    assert any(cmd[1] == "rm" and "--force" in cmd for cmd in calls)
+    assert calls
+
+
+def test_subprocess_output_is_bounded_while_pipes_are_drained(monkeypatch):
+    monkeypatch.setattr(sandbox, "_ensure_runtime", lambda *a, **k: None)
+    output_size = sandbox.MAX_OUTPUT_BYTES + 100_000
+    monkeypatch.setattr(
+        sandbox,
+        "build_command",
+        lambda **_kwargs: [
+            sys.executable,
+            "-c",
+            "import sys; n=int(sys.argv[1]); sys.stdout.write('x'*n); "
+            "sys.stderr.write('y'*n)",
+            str(output_size),
+        ],
+    )
+
+    result = sandbox.run_python("ignored")
+
+    assert result.exit_code == 0
+    assert result.stdout.endswith("[output truncated]")
+    assert result.stderr.endswith("[output truncated]")
+    assert (
+        len(result.stdout.encode("utf-8")) + len(result.stderr.encode("utf-8"))
+        <= sandbox.MAX_OUTPUT_BYTES
+    )
+
+
+def test_concurrent_subprocess_floods_keep_each_response_within_cap(monkeypatch):
+    monkeypatch.setattr(sandbox, "_ensure_runtime", lambda *a, **k: None)
+    output_size = sandbox.MAX_OUTPUT_BYTES * 3
+    monkeypatch.setattr(
+        sandbox,
+        "build_command",
+        lambda **_kwargs: [
+            sys.executable,
+            "-c",
+            "import sys; n=int(sys.argv[1]); sys.stdout.write('x'*n); "
+            "sys.stderr.write('y'*n)",
+            str(output_size),
+        ],
+    )
+    results = []
+    workers = [threading.Thread(target=lambda: results.append(sandbox.run_python("ignored"))) for _ in range(3)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=10)
+
+    assert all(not worker.is_alive() for worker in workers)
+    assert len(results) == 3
+    for result in results:
+        assert result.exit_code == 0
+        assert len(result.stdout.encode("utf-8")) + len(result.stderr.encode("utf-8")) <= sandbox.MAX_OUTPUT_BYTES
 
 
 def test_execute_python_delegates_to_runner_sidecar(monkeypatch):
     seen = {}
+    monkeypatch.setattr(settings, "sandbox_runner_token", "test-sandbox-runner-token")
 
     def fake_run_python(source):
         seen["source"] = source
@@ -175,7 +233,51 @@ def test_execute_python_delegates_to_runner_sidecar(monkeypatch):
     assert result.duration_ms == 7
 
 
+def test_runner_rejects_missing_and_invalid_bearer_tokens(monkeypatch):
+    monkeypatch.setattr(settings, "sandbox_runner_token", "expected-sandbox-runner-token")
+    monkeypatch.setattr(
+        sandbox_runner,
+        "run_python",
+        lambda *_args: pytest.fail("unauthorized source reached the sandbox"),
+    )
+    server = sandbox_runner.SandboxRunnerServer(
+        ("127.0.0.1", 0), sandbox_runner.SandboxRunnerHandler
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/run"
+        for authorization in (None, "Bearer wrong-token"):
+            headers = {"Content-Type": "application/json"}
+            if authorization:
+                headers["Authorization"] = authorization
+            request = urllib.request.Request(
+                url, data=b'{"source":"print(1)"}', headers=headers, method="POST"
+            )
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=2)
+            assert error.value.code == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_client_refuses_runner_call_when_token_is_missing(monkeypatch):
+    monkeypatch.setattr(settings, "sandbox_runner_token", None)
+    monkeypatch.setattr(
+        sandbox.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("client attempted unauthenticated runner access"),
+    )
+
+    with pytest.raises(SandboxUnavailable, match="authentication token is not configured"):
+        sandbox.execute_python("print('x')", runner_url="http://127.0.0.1:9")
+
+
 def test_unreachable_runner_fails_closed(monkeypatch):
+    monkeypatch.setattr(settings, "sandbox_runner_token", "test-sandbox-runner-token")
+
     def fake_urlopen(*_args, **_kwargs):
         raise urllib.error.URLError("connection refused")
 

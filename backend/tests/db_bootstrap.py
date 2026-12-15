@@ -17,9 +17,11 @@ TENANT_SCOPED = (
     "experiments",
     "jobs",
     "optimizer_run_events",
+    "scientific_pilots",
     "decisions",
     "evidence_records",
     "policies",
+    "refresh_sessions",
 )
 
 _IMMUTABLE_FUNCTION = """

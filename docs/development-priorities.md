@@ -7,9 +7,9 @@
 
 Aether has an experiment lifecycle, a deterministic decision gate, evidence manifests, a sandbox, an offline advisor, and live QAOA monitoring. The monitor uses PostgreSQL for durable events and Redis Pub/Sub for live fan-out.
 
-The latest backend run reported 251 passed and 97 skipped tests. PostgreSQL/Redis integration was unavailable for that run. The frontend monitor suite reported 7 passed.
+The latest backend run reported 285 passed and 107 skipped tests. PostgreSQL-dependent tests and six Docker-image tests were skipped because those services were unavailable. The frontend suite reported 10 passed. YAML parsing and static Compose runner-network assertions passed; GitHub Actions, Docker Compose, and PostgreSQL integration have not run for this worktree.
 
-The advisor’s latest synthetic evaluation used 120 unique MaxCut graphs, 480 action samples, and a 90/30 train/holdout split. Its contextual policy cleared the performance gate on that held-out split. The candidate remains inactive, its regression suite is unrun, and administrative approval is required. Synthetic reward does not establish measured quality, cost, runtime, or quantum advantage.
+The advisor’s latest completed synthetic evaluation used 120 unique MaxCut graphs, 480 action samples, and a 90/30 train/holdout split. Its contextual policy cleared the performance gate on that held-out split. The regression suite passes. A five-dataset-seed by three-split-seed evaluation is implemented but has not been run. The candidate remains inactive, and administrative approval is required. Synthetic reward does not establish measured quality, cost, runtime, or quantum advantage.
 
 ## P1 — address before relying on affected paths
 
@@ -182,6 +182,8 @@ The health endpoint returns HTTP success with a degraded body after a failed dat
 **Attachment proposal 2 — new workflow.** The pilot workflow is not implemented. Run-derived quality is treated as measured, and the current submit flow accepts drafts rather than resubmitting completed experiments.
 
 **Suggested work:** Record uncertainty, seed, shots, backend, circuit depth, full parameter vectors, graph hash, and measured outcomes. Keep estimates distinct from measurements. Define pilot creation, estimate persistence, and decision recomputation. Use a suitable classical baseline beyond the range where exact MaxCut is practical. Keep Aer simulation distinct from hardware results.
+
+**Implemented (bounded simulator pilot):** `POST /api/v1/experiments/{id}/pilot` is explicit opt-in, limited to 2–16-node graphs, depth 1–4, and 32–1,024 shots, and only accepts the supported Aer simulator backends. Identical requests for the same graph are idempotent. The tenant-scoped `scientific_pilots` record retains the actual measured output, 95% interval, method, seed, backend/simulator, circuit depth, full angle vectors, and graph hash. It writes a distinct estimate with `provenance=estimated` into the still-draft candidate for the normal submit-time decision evaluation; that does not convert pilot data into full-run evidence or alter the approval gate. The pilot does not queue any job. See `backend/tests/test_api.py` for the contract test.
 
 **Done when:** The pilot is opt-in, bounded, idempotent, and records method, seed, shot count, uncertainty, and estimated provenance. Threshold-straddling estimates remain `INCONCLUSIVE`; a pilot never auto-queues a full run.
 

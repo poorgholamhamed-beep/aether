@@ -149,6 +149,8 @@
   tbody tr:hover { background: var(--panel-2); }
   tbody tr[aria-selected="true"] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
   td.num { font-variant-numeric: tabular-nums; }
+  .experiment-link { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .pagination { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-top: var(--s4); flex-wrap: wrap; }
 
   /* ---------------------------------------------------------------- badges */
   .badge {
@@ -293,8 +295,13 @@ const state = {
   user: null,
   view: "experiments",
   experiments: [],
+  listLimit: 50,
+  listOffset: 0,
+  listTotal: 0,
+  listError: null,
   selected: null,        // experiment id
   detail: null,          // { experiment, decision, jobs, evidence, verify }
+  detailError: null,
   loading: { list: false, detail: false },
   error: null,
   busy: false,
@@ -535,7 +542,7 @@ function experimentsView() {
         </div>
         ${state.loading.list ? listSkeleton() : listBody()}
       </section>
-      <section>${state.detail ? detailView() : emptyDetail()}</section>
+      <section>${state.detail || state.loading.detail ? detailView() : emptyDetail()}</section>
     </div>`;
 }
 
@@ -546,31 +553,44 @@ function listSkeleton() {
 }
 
 function listBody() {
-  if (state.error && !state.experiments.length) {
-    return `<div class="err"><span class="tag">error</span><span>${esc(state.error)}</span></div>`;
+  if (state.listError && !state.experiments.length) {
+    return `<div class="err" role="alert"><span class="tag">error</span><span>${esc(state.listError)}</span></div>`;
   }
-  if (!state.experiments.length) {
+  if (!state.experiments.length && state.listTotal === 0) {
     return `<div class="empty">
       <strong>No experiments yet</strong>
       Create one to run a candidate against a classical baseline.
       <div style="margin-top:var(--s4)"><button class="btn primary" id="go-new">New experiment</button></div>
     </div>`;
   }
-  return `<table>
+  if (!state.experiments.length) {
+    return `<div class="empty"><strong>No experiments on this page</strong>Refresh the list or move to another page.</div>`;
+  }
+  const first = state.listTotal ? state.listOffset + 1 : 0;
+  const last = state.listOffset + state.experiments.length;
+  return `${state.listError ? `<div class="err" role="alert"><span class="tag">error</span><span>${esc(state.listError)}</span></div>` : ""}
+  <table aria-label="Experiments">
     <thead><tr><th>Name</th><th>Status</th><th>Created</th></tr></thead>
     <tbody>
       ${state.experiments.map((e) => `
-        <tr data-open="${esc(e.id)}" ${state.selected === e.id ? 'aria-selected="true"' : ""}>
-          <td>${esc(e.name)}</td>
+        <tr ${state.selected === e.id ? 'aria-selected="true"' : ""}>
+          <td><button type="button" class="experiment-link" data-open="${esc(e.id)}" aria-label="Open experiment ${esc(e.name)}">${esc(e.name)}</button></td>
           <td>${badge(e.status, STATUS_TONE[e.status])}</td>
           <td class="num muted" style="white-space:nowrap">${esc(fmtTime(e.created_at))}</td>
         </tr>`).join("")}
     </tbody>
-  </table>`;
+  </table>
+  <div class="pagination">
+    <span role="status" aria-live="polite">Showing ${first}–${last} of ${state.listTotal} experiments</span>
+    <div class="row">
+      <button class="btn small" id="experiments-previous" data-page="previous" ${state.listOffset === 0 || state.loading.list ? "disabled" : ""}>Previous</button>
+      <button class="btn small" id="experiments-next" data-page="next" ${state.listOffset + state.experiments.length >= state.listTotal || state.loading.list ? "disabled" : ""}>Next</button>
+    </div>
+  </div>`;
 }
 
 function emptyDetail() {
-  return `<div class="card"><div class="empty">
+  return `<div class="card">${state.detailError ? `<div class="err" role="alert"><span class="tag">error</span><span>${esc(state.detailError)}</span><button class="btn small" id="retry-detail">Retry</button></div>` : ""}<div class="empty">
     <strong>Nothing selected</strong>
     Choose an experiment to see its decision and evidence.
   </div></div>`;
@@ -588,7 +608,7 @@ function detailView() {
   }
   const d = state.detail;
   if (!d) return emptyDetail();
-  const { experiment, decision, jobs, evidence, verify } = d;
+  const { experiment, decision, jobs, evidence, verify, warnings = [] } = d;
   const spec = experiment.specification || {};
   const problem = spec.problem || {};
   const candidate = spec.candidate || {};
@@ -621,6 +641,8 @@ function detailView() {
       ${state.notice ? `<p class="note" style="margin-top:var(--s4)">${esc(state.notice)}</p>` : ""}
       <div id="detail-error">${state.error ? `<div class="err" style="margin-top:var(--s4)"><span class="tag">error</span><span>${esc(state.error)}</span></div>` : ""}</div>
     </div>
+
+    ${warnings.length ? `<div class="err" role="alert"><span class="tag">partial data</span><span>${warnings.map(esc).join(" · ")}</span></div>` : ""}
 
     <div class="card">
       <div class="card-head"><h2>Lifecycle</h2></div>
@@ -1219,9 +1241,16 @@ function wireShell() {
   const goNew = document.getElementById("go-new");
   if (goNew) goNew.onclick = () => { state.view = "new"; render(); };
 
-  document.querySelectorAll("[data-open]").forEach((tr) => {
-    tr.onclick = () => openExperiment(tr.dataset.open);
+  document.querySelectorAll("[data-open]").forEach((button) => {
+    button.onclick = () => openExperiment(button.dataset.open);
   });
+  document.querySelectorAll("[data-page]").forEach((button) => {
+    button.onclick = () => loadExperiments(
+      Math.max(0, state.listOffset + (button.dataset.page === "next" ? state.listLimit : -state.listLimit))
+    );
+  });
+  const retryDetail = document.getElementById("retry-detail");
+  if (retryDetail && state.selected) retryDetail.onclick = () => openExperiment(state.selected);
 
   const submit = document.getElementById("submit-exp");
   if (submit) submit.onclick = () => submitExperiment();
@@ -1256,13 +1285,21 @@ async function loadMe() {
   }
 }
 
-async function loadExperiments() {
-  state.loading.list = true; state.error = null; render();
+async function loadExperiments(offset = state.listOffset) {
+  state.loading.list = true; state.listError = null; render();
   try {
-    const data = await api("/experiments?limit=100");
+    let data = await api(`/experiments?limit=${state.listLimit}&offset=${offset}`);
+    if (!data.items?.length && data.total > 0 && offset >= data.total) {
+      const lastOffset = Math.floor((data.total - 1) / data.limit) * data.limit;
+      if (lastOffset !== offset) {
+        data = await api(`/experiments?limit=${data.limit}&offset=${lastOffset}`);
+      }
+    }
     state.experiments = data.items || [];
+    state.listOffset = data.offset;
+    state.listTotal = data.total;
   } catch (err) {
-    state.error = err.message;
+    state.listError = err.message;
   } finally {
     state.loading.list = false;
     render();
@@ -1275,19 +1312,37 @@ async function openExperiment(id) {
   state.selected = id;
   state.loading.detail = true;
   state.detail = null;
+  state.detailError = null;
   state.error = null; state.notice = null;
   render();
   try {
     const experiment = await api(`/experiments/${id}`);
-    const jobs = await api(`/experiments/${id}/jobs`).catch(() => []);
-    const decision = await api(`/experiments/${id}/decision`).catch(() => null);
-    const evidence = await api(`/experiments/${id}/evidence`).catch(() => []);
-    const verify = evidence.length
-      ? await api(`/experiments/${id}/evidence/verify`).catch(() => null)
-      : null;
-    state.detail = { experiment, decision, jobs, evidence, verify };
+    const results = await Promise.allSettled([
+      api(`/experiments/${id}/jobs`),
+      api(`/experiments/${id}/decision`),
+      api(`/experiments/${id}/evidence`),
+    ]);
+    const warnings = [];
+    const optional = (result, fallback, label, notFoundIsEmpty = false) => {
+      if (result.status === "fulfilled") return result.value;
+      if (notFoundIsEmpty && result.reason?.status === 404) return fallback;
+      warnings.push(`${label} unavailable: ${result.reason?.message || "request failed"}`);
+      return fallback;
+    };
+    const jobs = optional(results[0], [], "Job history");
+    const decision = optional(results[1], null, "Decision", true);
+    const evidence = optional(results[2], [], "Evidence");
+    let verify = null;
+    if (evidence.length) {
+      try {
+        verify = await api(`/experiments/${id}/evidence/verify`);
+      } catch (err) {
+        warnings.push(`Evidence verification unavailable: ${err.message}`);
+      }
+    }
+    state.detail = { experiment, decision, jobs, evidence, verify, warnings };
   } catch (err) {
-    state.error = err.message;
+    state.detailError = err.message;
   } finally {
     state.loading.detail = false;
     render();
@@ -1343,7 +1398,7 @@ async function createExperiment() {
     state.busy = false;
     state.view = "experiments";
     state.newName = "";
-    await loadExperiments();
+    await loadExperiments(0);
     await openExperiment(created.id);
   } catch (err) {
     state.busy = false;

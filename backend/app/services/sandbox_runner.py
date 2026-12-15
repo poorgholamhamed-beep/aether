@@ -10,10 +10,12 @@ runner only accepts source code and cannot be asked to create arbitrary containe
 from __future__ import annotations
 
 import json
+import hmac
 import logging
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from app.core.config import settings
 from app.services.sandbox import SandboxUnavailable, run_python
 
 logger = logging.getLogger("aether.sandbox_runner")
@@ -42,6 +44,14 @@ class SandboxRunnerHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
         if self.path != "/run":
             self._send_json(404, {"error": "not found"})
+            return
+        expected_token = settings.sandbox_runner_token
+        if not expected_token:
+            self._send_json(503, {"error": "runner authentication is not configured"})
+            return
+        authorization = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(authorization, f"Bearer {expected_token}"):
+            self._send_json(401, {"error": "unauthorized"})
             return
 
         try:
@@ -94,6 +104,8 @@ class SandboxRunnerServer(ThreadingHTTPServer):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    if not settings.sandbox_runner_token:
+        raise RuntimeError("SANDBOX_RUNNER_TOKEN must be configured before the runner starts")
     host = os.environ.get("SANDBOX_RUNNER_HOST", "0.0.0.0")
     port = int(os.environ.get("SANDBOX_RUNNER_PORT", "9000"))
     server = SandboxRunnerServer((host, port), SandboxRunnerHandler)

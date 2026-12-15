@@ -17,6 +17,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/init/01_app_role.sql:/docker-entrypoint-initdb.d/01_app_role.sql:ro
+    networks: [app]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aether -d aether"]
       interval: 5s
@@ -28,6 +29,7 @@ services:
     container_name: aether-redis
     ports:
       - "6379:6379"
+    networks: [app]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -40,6 +42,7 @@ services:
     command: alembic upgrade head
     environment:
       DATABASE_URL: postgresql+psycopg://aether:aether@postgres:5432/aether
+    networks: [app]
     depends_on:
       postgres:
         condition: service_healthy
@@ -53,9 +56,11 @@ services:
     user: "0:0"
     environment:
       SANDBOX_IMAGE: aether-sandbox:latest
+      SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-dev-only-sandbox-runner-token-change-me}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./backend:/app
+    networks: [sandbox-internal]
     command: python -m app.services.sandbox_runner
     # No published port: reachable only on the compose network.
 
@@ -69,12 +74,20 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
       SANDBOX_IMAGE: aether-sandbox:latest
       SANDBOX_RUNNER_URL: http://sandbox-runner:9000
+      SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-dev-only-sandbox-runner-token-change-me}
       # Queue mode: the worker container consumes the approved job. Inline
       # execution is the default so the API also works with no Redis, but a
       # worker sitting beside it would then never receive anything.
       RUN_JOBS_INLINE: "false"
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3); r.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [app, sandbox-internal]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -94,8 +107,7 @@ services:
       DATABASE_URL: postgresql+psycopg://aether_app:aether_app@postgres:5432/aether
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
-      SANDBOX_IMAGE: aether-sandbox:latest
-      SANDBOX_RUNNER_URL: http://sandbox-runner:9000
+    networks: [app]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -110,3 +122,8 @@ services:
 
 volumes:
   pgdata:
+
+networks:
+  app: {}
+  sandbox-internal:
+    internal: true

@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    labels: [dependencies]
+  - package-ecosystem: pip
+    directory: /backend/sandbox
+    schedule:
+      interval: weekly
+    labels: [dependencies, sandbox]
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+    labels: [dependencies, containers]
+  - package-ecosystem: docker
+    directory: /backend/sandbox
+    schedule:
+      interval: weekly
+    labels: [dependencies, containers, sandbox]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels: [dependencies, github-actions]

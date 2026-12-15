@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -65,6 +66,11 @@ def create_access_token(*, user_id: uuid.UUID, tenant_id: uuid.UUID, role: str) 
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+def hash_refresh_identifier(jti: str) -> str:
+    """Persist only a one-way digest of the random JWT identifier."""
+    return hashlib.sha256(jti.encode("utf-8")).hexdigest()
+
+
 def create_refresh_token(*, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
     issued = _now()
     payload = {
@@ -99,5 +105,6 @@ __all__ = [
     "create_refresh_token",
     "decode_token",
     "hash_password",
+    "hash_refresh_identifier",
     "verify_password",
 ]

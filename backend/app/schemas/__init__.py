@@ -79,6 +79,8 @@ class InstanceSpec(BaseModel):
                 raise ValueError(f"self-loop on node {u}")
             if n is not None and (u >= n or v >= n):
                 raise ValueError(f"edge ({u},{v}) references a node outside 0..{n - 1}")
+            if not math.isfinite(w):
+                raise ValueError("edge weights must be finite")
             if w <= 0:
                 raise ValueError("edge weights must be positive")
         return edges
@@ -182,6 +184,22 @@ class ExperimentList(BaseModel):
     offset: int
 
 
+class PilotRequest(BaseModel):
+    """Explicit bounded simulator-only pilot; never a full experiment run."""
+    seed: int = Field(ge=0, le=2**31 - 1)
+    shots: int = Field(default=512, ge=32, le=1024)
+    depth: int = Field(default=1, ge=1, le=4)
+    backend: Literal["aer_simulator", "aer_simulator_noisy"] = "aer_simulator"
+
+
+class PilotResponse(BaseModel):
+    id: uuid.UUID
+    experiment_id: uuid.UUID
+    request_hash: str
+    result: dict[str, Any]
+    created_at: datetime
+
+
 class SubmitResponse(BaseModel):
     experiment_id: uuid.UUID
     status: str
@@ -264,3 +282,4 @@ class HealthOut(BaseModel):
     environment: str
     platform_version: str
     policy_version: str
+    dependencies: dict[str, str] = Field(default_factory=dict)

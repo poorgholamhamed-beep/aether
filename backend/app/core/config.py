@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # to that runner instead of invoking Docker from the API process; this is how
     # the compose stack works without giving the API container the Docker socket.
     sandbox_runner_url: str | None = None
+    sandbox_runner_token: str | None = None
 
     @property
     def is_production(self) -> bool:

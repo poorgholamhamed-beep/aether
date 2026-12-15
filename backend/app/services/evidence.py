@@ -233,6 +233,34 @@ def verify_record(payload: Mapping[str, Any]) -> None:
         )
 
 
+def verify_persisted_metadata(
+    payload: Mapping[str, Any], persisted: Mapping[str, Any]
+) -> None:
+    """Verify duplicated database columns against the manifest and its hashes."""
+    fields = (
+        "experiment_id",
+        "tenant_id",
+        "evidence_version",
+        "policy_version",
+        "parent_hash",
+        "content_hash",
+        "manifest_hash",
+    )
+    for field in fields:
+        if field not in payload or field not in persisted:
+            raise IntegrityViolation(f"{field} missing from persisted evidence metadata")
+        manifest_value = payload[field]
+        stored_value = persisted[field]
+        if field in {"experiment_id", "tenant_id"}:
+            manifest_value = str(manifest_value) if manifest_value is not None else None
+            stored_value = str(stored_value) if stored_value is not None else None
+        if stored_value != manifest_value:
+            raise IntegrityViolation(
+                f"{field} mismatch between persisted evidence row and manifest"
+            )
+    verify_record(payload)
+
+
 def verify_chain(payloads: list[Mapping[str, Any]]) -> None:
     """Verify every record and every link.
 
@@ -287,5 +315,6 @@ __all__ = [
     "canonical_json",
     "digest",
     "verify_chain",
+    "verify_persisted_metadata",
     "verify_record",
 ]

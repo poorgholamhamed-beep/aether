@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -31,6 +32,9 @@ from dataclasses import dataclass
 from app.core.config import settings
 
 MAX_OUTPUT_BYTES = 64 * 1024
+OUTPUT_TRUNCATION_MARKER = "\n[output truncated]"
+OUTPUT_TRUNCATION_MARKER_BYTES = len(OUTPUT_TRUNCATION_MARKER.encode("utf-8"))
+STREAM_OUTPUT_BYTES = (MAX_OUTPUT_BYTES - 2 * OUTPUT_TRUNCATION_MARKER_BYTES) // 2
 PROBE_TIMEOUT_SECONDS = 10
 SANDBOX_USER = "10001:10001"
 
@@ -141,16 +145,87 @@ def _remove_container(docker_binary: str, container_name: str) -> None:
         pass
 
 
-def _decode(raw: bytes | str | None) -> str:
+def _decode(raw: bytes | str | None, *, truncated: bool = False) -> str:
     if raw is None:
         return ""
     if isinstance(raw, bytes):
         text = raw.decode("utf-8", errors="replace")
     else:
         text = raw
-    if len(text) > MAX_OUTPUT_BYTES:
-        return text[:MAX_OUTPUT_BYTES] + "\n[output truncated]"
-    return text
+    byte_limit = STREAM_OUTPUT_BYTES - (
+        OUTPUT_TRUNCATION_MARKER_BYTES if truncated else 0
+    )
+    encoded = text.encode("utf-8")
+    if len(encoded) > byte_limit:
+        text = encoded[:byte_limit].decode("utf-8", errors="ignore")
+        truncated = True
+        byte_limit = STREAM_OUTPUT_BYTES - OUTPUT_TRUNCATION_MARKER_BYTES
+        encoded = text.encode("utf-8")
+        if len(encoded) > byte_limit:
+            text = encoded[:byte_limit].decode("utf-8", errors="ignore")
+    return text + (OUTPUT_TRUNCATION_MARKER if truncated else "")
+
+
+def _drain_bounded(pipe, target: bytearray, truncated: dict[str, bool], key: str) -> None:
+    """Drain a pipe fully while retaining at most its share of the output budget."""
+    while True:
+        chunk = pipe.read(8192)
+        if not chunk:
+            return
+        remaining = STREAM_OUTPUT_BYTES - len(target)
+        if remaining > 0:
+            target.extend(chunk[:remaining])
+        if len(chunk) > remaining:
+            truncated[key] = True
+
+
+def _run_bounded(
+    cmd: list[str], source: bytes, timeout_seconds: int, docker_binary: str, container_name: str
+) -> tuple[int | None, str, str, bool]:
+    """Run a child process with bounded output buffers and a wall-clock timeout."""
+    process = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    stdout = bytearray()
+    stderr = bytearray()
+    truncated = {"stdout": False, "stderr": False}
+    readers = [
+        threading.Thread(target=_drain_bounded, args=(process.stdout, stdout, truncated, "stdout"), daemon=True),
+        threading.Thread(target=_drain_bounded, args=(process.stderr, stderr, truncated, "stderr"), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    def write_input() -> None:
+        try:
+            if process.stdin is not None:
+                process.stdin.write(source)
+                process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    writer = threading.Thread(target=write_input, daemon=True)
+    writer.start()
+    timed_out = False
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _remove_container(docker_binary, container_name)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    writer.join(timeout=1)
+    for reader in readers:
+        reader.join(timeout=2)
+    return (
+        None if timed_out else process.returncode,
+        _decode(bytes(stdout), truncated=truncated["stdout"]),
+        _decode(bytes(stderr), truncated=truncated["stderr"]),
+        timed_out,
+    )
 
 
 def run_python(
@@ -185,30 +260,24 @@ def run_python(
     )
     started = time.monotonic()
     try:
-        completed = subprocess.run(
-            cmd,
-            input=source.encode("utf-8"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=resolved_timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        _remove_container(docker_binary, container_name)
-        return SandboxResult(
-            exit_code=None,
-            stdout=_decode(exc.stdout),
-            stderr=_decode(exc.stderr),
-            timed_out=True,
-            duration_ms=int((time.monotonic() - started) * 1000),
+        exit_code, stdout, stderr, timed_out = _run_bounded(
+            cmd, source.encode("utf-8"), resolved_timeout, docker_binary, container_name
         )
     except OSError as exc:
         raise SandboxUnavailable(f"could not start the sandbox container: {exc}") from exc
+    if timed_out:
+        return SandboxResult(
+            exit_code=None,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=True,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
 
     return SandboxResult(
-        exit_code=completed.returncode,
-        stdout=_decode(completed.stdout),
-        stderr=_decode(completed.stderr),
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
         timed_out=False,
         duration_ms=int((time.monotonic() - started) * 1000),
     )
@@ -260,11 +329,19 @@ def execute_python(
             docker_binary=docker_binary,
         )
 
+    runner_token = settings.sandbox_runner_token
+    if not runner_token:
+        raise SandboxUnavailable(
+            "sandbox runner authentication token is not configured; refusing unauthenticated execution"
+        )
     resolved_timeout = timeout_seconds or settings.sandbox_timeout_seconds
     request = urllib.request.Request(
         resolved_url.rstrip("/") + "/run",
         data=json.dumps({"source": source}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {runner_token}",
+        },
         method="POST",
     )
     try:

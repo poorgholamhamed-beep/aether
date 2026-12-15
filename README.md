@@ -19,13 +19,12 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
-| **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate; its candidate remains inactive pending regression review and administrative approval |
+| **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate, and regression checks pass. The multi-seed evaluation is implemented but has not been run; the candidate remains inactive pending that evaluation and administrative approval |
 
-348 tests cover the platform. In this sandbox, 251 pass and 97 skip: most require
-PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
-PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
-the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
-updated suite has not yet been rerun against PostgreSQL. `docs/test-report.md` is an
+The current backend suite reports 285 passed and 107 skipped in this sandbox. Most
+skips require PostgreSQL; six require the `aether-sandbox:latest` image. PostgreSQL
+and Docker integration checks are configured in GitHub Actions but have not run for
+this worktree. The frontend suite reports 10 passed. `docs/test-report.md` is an
 independent validation report over the scientific contract and the technical
 surface. See `docs/validation.md` for what each gate covers and
 `docs/LIMITATIONS.md` for what the system deliberately does not do.
@@ -47,11 +46,20 @@ reports held-out reward against the historical-average and seeded-random baselin
 The cost/runtime terms are synthetic dimensionless proxies, not USD or seconds;
 these metrics are not quality/cost/runtime evidence. The 120-graph held-out run
 compared 30 unseen graphs against both baselines and cleared its improvement gate.
-The candidate remains inactive. Its regression suite is unrun, and administrative
-approval is still required. The decision engine remains unchanged and the sole
+Feature validation, malformed artifact, reproducibility, inactive-by-default, and
+approval-boundary regression checks pass. The candidate remains inactive. The
+predeclared multi-seed matrix and administrative approval are still outstanding.
+The decision engine remains unchanged and the sole
 experiment approval authority. See
 [the held-out evaluation record](docs/held-out-evaluation.md) for seeds,
 hashes, split sizes, and aggregate metrics.
+
+The multi-seed command writes an offline report and never activates a candidate:
+
+```sh
+cd backend
+python -m app.workers.evaluate_advisor_matrix --output ../artifacts/advisor-matrix
+```
 
 ### Live QAOA monitor and bounded search
 
@@ -123,7 +131,7 @@ already includes Postgres, Redis, and the RQ worker) or configure the standalone
 backend with `RUN_JOBS_INLINE=false`, a reachable Redis instance, and a running
 `python -m app.worker`. Inline mode is the default and blocks the submit response
 until completion, so it cannot provide a live stream during execution. Apply
-Alembic migrations through `0004_optimizer_run_events` before deploying the new
+Alembic migrations through `0006_scientific_pilot` before deploying the new
 backend. A production reverse proxy must permit WebSocket upgrades. Publisher logs
 record job/event/sequence metadata; Redis fan-out failures are logged while the
 already-committed durable event remains available for replay.
@@ -163,6 +171,8 @@ aether/
 └── backend/
     ├── alembic/versions/0001_initial.py   # initial schema, RLS, immutability triggers
     ├── alembic/versions/0004_optimizer_run_events.py # durable optimizer stream
+    ├── alembic/versions/0005_p2_integrity.py # tenant integrity, uniqueness and refresh rotation
+    ├── alembic/versions/0006_scientific_pilot.py # bounded opt-in pilot provenance
     ├── app/
     │   ├── api/          # auth, experiments, evidence, settings, optimizer stream, deps
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
@@ -172,7 +182,7 @@ aether/
     │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, optimizer events, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 348 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # backend unit, integration, isolation, validation and sandbox tests
 ```
 
 ## Run it
@@ -188,13 +198,16 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 
 ```sh
 python -m venv .venv
-# Linux/macOS: .venv/bin/python -m pip install -r backend/requirements-dev.txt
-# Windows:     .venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
+# Linux/macOS: .venv/bin/python -m pip install --require-hashes -r backend/requirements-dev.lock
+# Windows:     .venv\Scripts\python.exe -m pip install --require-hashes -r backend/requirements-dev.lock
 cd backend
 # Linux/macOS: ../.venv/bin/python -m pytest tests -o addopts="" -q
 # Windows:     ..\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q
-# Current sandbox result: 251 passed, 97 skipped
+# Current sandbox result: 285 passed, 107 skipped (PostgreSQL/Docker-dependent tests)
 ```
+
+From the repository root, run `node --test frontend/*.test.js` for monitor and
+researcher workflow interaction tests.
 
 ### Sandbox image (artifact execution)
 
@@ -264,18 +277,21 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 
 - **Sandbox requires Docker and supports Python only.** The API spawns disposable
   containers from `aether-sandbox:latest` with no network, read-only rootfs,
-  dropped capabilities, non-root user and resource limits. In `docker-compose.yml`
+  dropped capabilities, non-root user and resource limits. Standard output and
+  error share a 64 KiB retained-response cap. In `docker-compose.yml`
   the backend delegates to the internal `sandbox-runner` sidecar, the only
   service mounting `/var/run/docker.sock`; the backend has the Docker CLI but no
   socket mount, and the runner publishes no port. Execution output is returned
   to the caller but not persisted on the artifact row; see `docs/LIMITATIONS.md`
   §1.
-- **No RQ worker running.** Jobs execute inline by default
-  (`run_jobs_inline = true`) so the API works with no Redis; `app/worker.py`
-  holds the queue path, which has not been run under load.
-- **No pilot execution**, so an experiment submitted without a `quality_estimate`
-  comes back `INCONCLUSIVE` with `I_NO_PILOT`. That is the contract working, not a
-  bug.
+- **Queued worker behavior has not been service-validated for this change.** Compose
+  starts `app/worker.py` with `RUN_JOBS_INLINE=false`, while standalone settings
+  default to inline mode. Confirm pickup, durable event replay, and Redis-loss
+  behavior in the PostgreSQL/Redis-backed Compose environment before relying on it.
+- **Pilot execution is opt-in and simulator-only.** `POST /api/v1/experiments/{id}/pilot`
+  is bounded to 2–16 nodes, depth 1–4, and 32–1,024 shots. It records pilot provenance
+  separately, persists a typed estimate for normal submit-time decision evaluation,
+  and never queues a full run. PostgreSQL-backed persistence tests have not run here.
 - **The exact MaxCut solver is brute force** over 2^n assignments. Fine at n ≤ 16;
   it is not a general solver.
 - **pgvector is not installed** on the local PostgreSQL, so the RAG table falls

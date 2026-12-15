@@ -9,9 +9,10 @@ exception for rows whose tenant was just created — see the migration.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,20 +25,27 @@ from app.core.security import (
     decode_token,
     hash_password,
     verify_password,
+    hash_refresh_identifier,
 )
 from app.api.deps import Principal, require_researcher
-from app.models import AuditLog, Tenant, User, UserRole
+from app.models import AuditLog, RefreshSession, Tenant, User, UserRole
 from app.schemas import LoginRequest, RefreshRequest, RegisterRequest, TokenPair, UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _token_pair(user: User) -> TokenPair:
+def _token_pair(user: User, session: Session) -> TokenPair:
+    bind_tenant(session, user.tenant_id)
+    refresh_token = create_refresh_token(user_id=user.id, tenant_id=user.tenant_id)
+    claims = decode_token(refresh_token, expected_type="refresh")
+    expires_at = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
+    session.add(RefreshSession(token_hash=hash_refresh_identifier(claims["jti"]), tenant_id=user.tenant_id, user_id=user.id, expires_at=expires_at))
+    session.commit()
     return TokenPair(
         access_token=create_access_token(
             user_id=user.id, tenant_id=user.tenant_id, role=user.role
         ),
-        refresh_token=create_refresh_token(user_id=user.id, tenant_id=user.tenant_id),
+        refresh_token=refresh_token,
         expires_in=settings.access_token_ttl_minutes * 60,
     )
 
@@ -88,7 +96,7 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)) 
         session.rollback()
         raise HTTPException(status_code=409, detail="could not create the account") from exc
 
-    return _token_pair(user)
+    return _token_pair(user, session)
 
 
 @router.post("/login", response_model=TokenPair)
@@ -140,7 +148,7 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)) -> Tok
         )
     )
     session.commit()
-    return _token_pair(user)
+    return _token_pair(user, session)
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -151,14 +159,45 @@ def refresh(payload: RefreshRequest, session: Session = Depends(get_session)) ->
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
     tenant_id = uuid.UUID(claims["tenant_id"])
-    # Start from a clean context: a pooled connection can still carry the tenant
-    # of whichever request used it last.
+    if not claims.get("jti"):
+        raise HTTPException(status_code=401, detail="invalid refresh token")
     clear_context(session)
     bind_tenant(session, tenant_id)
+    # Atomic conditional update: a concurrent/replayed request cannot consume twice.
+    consumed_at = datetime.now(timezone.utc)
+    result = session.execute(update(RefreshSession).where(
+        RefreshSession.token_hash == hash_refresh_identifier(claims["jti"]),
+        RefreshSession.tenant_id == tenant_id,
+        RefreshSession.user_id == uuid.UUID(claims["sub"]),
+        RefreshSession.consumed_at.is_(None), RefreshSession.revoked_at.is_(None),
+        RefreshSession.expires_at > consumed_at,
+    ).values(consumed_at=consumed_at))
+    session.flush()
+    if result.rowcount != 1:
+        session.rollback()
+        raise HTTPException(status_code=401, detail="refresh token is invalid or already used")
     user = session.execute(
         select(User).where(User.id == uuid.UUID(claims["sub"]), User.tenant_id == tenant_id)
     ).scalar_one_or_none()
 
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="user is not active")
-    return _token_pair(user)
+    return _token_pair(user, session)
+
+
+@router.post("/revoke", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_refresh(payload: RefreshRequest, session: Session = Depends(get_session)) -> None:
+    """Revoke an unconsumed refresh credential; raw bearer tokens are never stored."""
+    try:
+        claims = decode_token(payload.refresh_token, expected_type="refresh")
+        tenant_id = uuid.UUID(claims["tenant_id"])
+        user_id = uuid.UUID(claims["sub"])
+        digest = hash_refresh_identifier(claims["jti"])
+    except (TokenError, KeyError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="invalid refresh token") from exc
+    clear_context(session); bind_tenant(session, tenant_id)
+    now = datetime.now(timezone.utc)
+    row = session.execute(update(RefreshSession).where(RefreshSession.token_hash == digest, RefreshSession.tenant_id == tenant_id, RefreshSession.user_id == user_id, RefreshSession.consumed_at.is_(None), RefreshSession.revoked_at.is_(None)).values(revoked_at=now))
+    session.commit()
+    if row.rowcount != 1:
+        raise HTTPException(status_code=401, detail="refresh token is invalid or already used")

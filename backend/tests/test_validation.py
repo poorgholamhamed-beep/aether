@@ -23,6 +23,8 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, text
 
+from app.schemas import InstanceSpec
+
 from tests.db_bootstrap import (
     apply_constraints,
     apply_policies,
@@ -52,6 +54,15 @@ from app.services.decision_engine import (
     evaluate,
     require_approval,
 )
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), float("-inf")])
+def test_instance_schema_rejects_non_finite_edge_weights(weight):
+    with pytest.raises(ValueError, match="edge weights must be finite"):
+        InstanceSpec.model_validate(
+            {"n_nodes": 2, "edges": [[0, 1, weight]]}
+        )
+
 
 # --------------------------------------------------------------------------- #
 # Database fixtures
@@ -393,8 +404,7 @@ def test_gate_an_inconclusive_decision_cannot_queue_a_job():
 def test_gate_require_approval_never_accepts_a_hand_built_decision():
     """The guard reads the outcome, not the caller's intention."""
     decision = evaluate(evaluation())
-    if decision.outcome is not Outcome.APPROVED:
-        pytest.skip("fixture did not approve; covered by the other tests")
+    assert decision.outcome is Outcome.APPROVED
     assert decision.may_queue_quantum_job is True
     require_approval(decision)  # does not raise
 

@@ -198,6 +198,9 @@ def test_a_hard_policy_cannot_be_relaxed_through_the_api(client, register):
         {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 0, 1.0]]},  # self-loop
         {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, 0.0]]},  # zero weight
         {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, -1.0]]},  # negative weight
+        {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, float("nan")]]},  # NaN
+        {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, float("inf")]]},  # infinity
+        {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 1, float("-inf")]]},  # negative infinity
         {"problem_class": "maxcut", "n_nodes": 3, "edges": [[0, 3, 1.0]]},  # node out of range
         {"problem_class": "maxcut", "n_nodes": 1, "edges": []},  # too few nodes
     ],

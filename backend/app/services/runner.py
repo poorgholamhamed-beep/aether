@@ -251,6 +251,13 @@ def run_quantum_job(session: Session, job_id: uuid.UUID) -> dict[str, Any]:
     ).scalar_one_or_none()
     if decision_row is None:
         raise JobRefused(f"job {job_id} references a decision that does not exist")
+    if (
+        decision_row.experiment_id != job.experiment_id
+        or decision_row.tenant_id != job.tenant_id
+    ):
+        raise JobRefused(
+            f"job {job_id} references an approval for a different experiment or tenant"
+        )
     if decision_row.outcome != DecisionOutcome.APPROVED:
         raise JobRefused(
             f"job {job_id} is backed by a {decision_row.outcome} decision"

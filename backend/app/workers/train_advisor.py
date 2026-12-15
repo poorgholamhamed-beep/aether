@@ -289,6 +289,7 @@ def _evaluate(
     historical_scores: list[float] = []
     random_scores: list[float] = []
     contextual_counts: dict[tuple[int, int, str], int] = defaultdict(int)
+    paired_graph_scores: list[dict[str, Any]] = []
     rng = random.Random(seed)
     action_set: set[tuple[int, int, str]] | None = None
     for index, instance_hash_value in enumerate(sorted(rows_by_instance)):
@@ -317,6 +318,13 @@ def _evaluate(
         contextual_scores.append(rewards[contextual_action])
         historical_scores.append(rewards[historical_action])
         random_scores.append(rewards[random_action])
+        paired_graph_scores.append({
+            "instance_hash": instance_hash_value,
+            "graph_nodes": int(features["graph_nodes"]),
+            "contextual_reward": rewards[contextual_action],
+            "historical_reward": rewards[historical_action],
+            "random_reward": rewards[random_action],
+        })
         contextual_counts[contextual_action] += 1
 
     contextual_mean = fmean(contextual_scores)
@@ -332,6 +340,7 @@ def _evaluate(
         "contextual_bandit_wins": sum(a > b for a, b in zip(contextual_scores, historical_scores)),
         "historical_average_wins": sum(a > b for a, b in zip(historical_scores, contextual_scores)),
         "ties_vs_historical_average": sum(a == b for a, b in zip(contextual_scores, historical_scores)),
+        "paired_graph_scores": paired_graph_scores,
         "contextual_action_counts": [
             {**_action_dict(action), "count": count}
             for action, count in sorted(contextual_counts.items())

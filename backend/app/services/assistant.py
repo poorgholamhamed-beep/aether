@@ -236,13 +236,20 @@ def answer_with_model(question: str, passages: Sequence[Passage], client: Any) -
     claims: list[Claim] = []
     dropped = 0
     for sentence in _sentences(text):
-        cited = {int(m) for m in re.findall(r"\[(\d+)\]", sentence)}
-        sources = tuple(
-            supported[n - 1].citation() for n in sorted(cited) if 1 <= n <= len(supported)
-        )
-        if not sources:
+        references = re.findall(r"\[([^\]]*)\]", sentence)
+        cited = [int(ref) for ref in references if ref.isdecimal()]
+        # A sentence is eligible only when every bracketed reference is well
+        # formed, in range, and its cited passage has lexical support for it.
+        malformed = any(not ref.isdecimal() for ref in references)
+        if not references or malformed or any(n < 1 or n > len(supported) for n in cited):
             dropped += 1
             continue
+        claim_terms = set(tokenize(re.sub(r"\[\d+\]", "", sentence)))
+        cited_passages = [supported[n - 1] for n in sorted(set(cited))]
+        if not any(claim_terms & set(tokenize(p.content)) for p in cited_passages):
+            dropped += 1
+            continue
+        sources = tuple(p.citation() for p in cited_passages)
         claims.append(Claim(text=sentence, sources=sources))
 
     note = "Generated from the cited passages."

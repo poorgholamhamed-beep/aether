@@ -64,6 +64,7 @@ from app.services.evidence import (
 from app.services.experiments import build_evaluation, instance_hash
 from app.services.policies import PLATFORM_DEFAULT_CONSTRAINTS
 from app.services.quantum import _normal_interval, run_maxcut_candidate
+from app.schemas import PilotRequest
 from app.services.retrieval import Corpus, Passage
 from app.seed.docs_qiskit import PASSAGES
 
@@ -142,6 +143,20 @@ PENTAGON = {
     "n_nodes": 5,
     "edges": [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 4, 1.0), (4, 0, 1.0)],
 }
+
+
+def test_pilot_request_enforces_bounded_shots_depth_seed_and_backend():
+    request = PilotRequest(seed=3, shots=32, depth=1, backend="aer_simulator")
+    assert request.shots == 32
+    for invalid in (
+        {"seed": 1, "shots": 31},
+        {"seed": 1, "shots": 1025},
+        {"seed": 1, "shots": 64, "depth": 5},
+        {"seed": -1, "shots": 64},
+        {"seed": 1, "shots": 64, "backend": "ibm_brisbane"},
+    ):
+        with pytest.raises(Exception):
+            PilotRequest(**invalid)
 
 
 def section_fixture() -> dict:

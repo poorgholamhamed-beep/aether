@@ -28,6 +28,7 @@ from app.models import (
     Job,
     JobStatus,
     JobType,
+    ScientificPilot,
 )
 from app.schemas import (
     DecisionOut,
@@ -35,6 +36,8 @@ from app.schemas import (
     ExperimentList,
     ExperimentOut,
     SubmitResponse,
+    PilotRequest,
+    PilotResponse,
 )
 from app.services import baseline as baseline_service
 from app.services.runner import JobRefused, run_quantum_job
@@ -44,24 +47,29 @@ from app.services.decision_engine import (
     Outcome,
     require_approval,
 )
-from app.services.experiments import build_evaluation, instance_hash
+from app.services.experiments import build_evaluation, instance_hash, comparison_quality
+from app.services.evidence import digest
+from app.services.quantum import run_maxcut_candidate
 
 logger = logging.getLogger("aether.api")
 
 router = APIRouter(prefix="/experiments", tags=["experiments"])
 
 
-def _get_owned(session: Session, experiment_id: uuid.UUID, principal: Principal) -> Experiment:
+def _get_owned(
+    session: Session, experiment_id: uuid.UUID, principal: Principal, *, for_update: bool = False
+) -> Experiment:
     """Fetch an experiment inside the caller's tenant.
 
     RLS already blocks other tenants' rows; this also enforces the tenant_id
     filter explicitly so the failure mode is a clean 404 rather than an empty read.
     """
-    experiment = session.execute(
-        select(Experiment).where(
-            Experiment.id == experiment_id, Experiment.tenant_id == principal.tenant_id
-        )
-    ).scalar_one_or_none()
+    query = select(Experiment).where(
+        Experiment.id == experiment_id, Experiment.tenant_id == principal.tenant_id
+    )
+    if for_update:
+        query = query.with_for_update()
+    experiment = session.execute(query).scalar_one_or_none()
     if experiment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="experiment not found")
     return experiment
@@ -145,6 +153,86 @@ def get_experiment(
     return _get_owned(session, experiment_id, principal)
 
 
+@router.post("/{experiment_id}/pilot", response_model=PilotResponse)
+def create_scientific_pilot(
+    experiment_id: uuid.UUID,
+    payload: PilotRequest,
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> PilotResponse:
+    """Run or retrieve an explicitly requested, shot/depth-capped simulator pilot.
+
+    This route persists a distinct pilot measurement and a typed estimate on the
+    draft for normal submit-time evaluation. It does not create a decision, evidence
+    record, or job. Repeated identical requests return the same row.
+    """
+    bind_tenant(session, principal.tenant_id)
+    experiment = _get_owned(session, experiment_id, principal, for_update=True)
+    if experiment.status != ExperimentStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="pilots are only allowed for DRAFT experiments")
+    spec = experiment.specification or {}
+    problem = spec.get("problem", {})
+    candidate = spec.get("candidate", {})
+    n = int(problem.get("n_nodes", 0))
+    if n < 2 or n > 16:
+        raise HTTPException(status_code=422, detail="pilot supports graphs with 2 to 16 nodes")
+    if candidate.get("backend", payload.backend) != payload.backend:
+        raise HTTPException(status_code=422, detail="pilot backend must match candidate backend")
+    request = {"seed": payload.seed, "shots": payload.shots, "depth": payload.depth, "backend": payload.backend}
+    request_hash = digest({"instance_hash": problem.get("instance_hash", ""), "request": request})
+    existing = session.execute(select(ScientificPilot).where(
+        ScientificPilot.experiment_id == experiment.id,
+        ScientificPilot.tenant_id == principal.tenant_id,
+        ScientificPilot.request_hash == request_hash,
+    )).scalar_one_or_none()
+    if existing is not None:
+        return PilotResponse.model_validate(existing, from_attributes=True)
+
+    try:
+        measured = run_maxcut_candidate(problem, depth=payload.depth, shots=payload.shots,
+                                        seed=payload.seed, backend=payload.backend)
+        baseline = baseline_service.run_maxcut_baseline(problem)
+        quality = comparison_quality(baseline, measured.as_dict())
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=f"pilot could not be run: {exc}") from exc
+    result = {
+        "status": "pilot_only", "provenance": "measured", "method": "qaoa_aer",
+        "instance_hash": problem.get("instance_hash", ""), "graph_hash": problem.get("instance_hash", ""),
+        "request": request, "measurement": measured.as_dict(),
+        "quality_vs_baseline": {"value": quality.value, "ci95": list(quality.ci95 or ()),
+            "method": quality.method, "provenance": "measured", "shots": quality.shots, "seed": quality.seed},
+        "baseline": baseline,
+        "parameter_provenance": {"gamma": list(measured.gamma), "beta": list(measured.beta),
+            "source": "deterministic_qaoa_initial_schedule", "circuit_depth": measured.depth,
+            "qubits": measured.qubits, "backend": measured.backend,
+            "simulator_version": measured.simulator_version},
+        "decision_effect": "none", "full_run_queued": False,
+    }
+    row = ScientificPilot(tenant_id=principal.tenant_id, experiment_id=experiment.id,
+                          request_hash=request_hash, result=result)
+    session.add(row)
+    session.flush()
+    # The decision engine consumes only a pre-run estimate. Preserve that type
+    # explicitly; the raw pilot remains a distinct measured record and never
+    # becomes a full-run measurement or evidence manifest.
+    candidate = dict(candidate)
+    candidate["quality_estimate"] = {
+        "value": quality.value,
+        "ci95": list(quality.ci95 or (quality.value, quality.value)),
+        "provenance": "estimated",
+        "method": "bounded_pilot_estimate_from_measured_outcomes",
+        "shots": quality.shots,
+        "seed": quality.seed,
+        "source_pilot_id": str(row.id),
+    }
+    spec["candidate"] = candidate
+    experiment.specification = spec
+    session.commit()
+    bind_tenant(session, principal.tenant_id)
+    session.refresh(row)
+    return PilotResponse.model_validate(row, from_attributes=True)
+
+
 @router.post("/{experiment_id}/submit", response_model=SubmitResponse)
 def submit_experiment(
     experiment_id: uuid.UUID,
@@ -159,7 +247,7 @@ def submit_experiment(
     if not session.in_transaction():
         session.begin()
     bind_tenant(session, principal.tenant_id)
-    experiment = _get_owned(session, experiment_id, principal)
+    experiment = _get_owned(session, experiment_id, principal, for_update=True)
 
     if experiment.status != ExperimentStatus.DRAFT:
         raise HTTPException(

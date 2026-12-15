@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -79,6 +80,7 @@ class User(Base, TimestampMixin):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id"),
         CheckConstraint(
             "role in ('owner','admin','researcher','viewer')", name="ck_users_role"
         ),
@@ -203,6 +205,8 @@ class Experiment(Base, TimestampMixin):
         ),
         Index("ix_experiments_tenant_status", "tenant_id", "status"),
         Index("ix_experiments_tenant_created", "tenant_id", "created_at"),
+        UniqueConstraint("tenant_id", "id", name="uq_experiments_tenant_id"),
+        ForeignKeyConstraint(["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="CASCADE", name="fk_experiments_tenant_owner"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -210,7 +214,7 @@ class Experiment(Base, TimestampMixin):
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     name: Mapped[str] = mapped_column(String(300), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=ExperimentStatus.DRAFT)
@@ -241,6 +245,11 @@ class Job(Base, TimestampMixin):
             name="ck_jobs_status",
         ),
         Index("ix_jobs_experiment_type", "experiment_id", "type"),
+        UniqueConstraint("tenant_id", "experiment_id", "id", name="uq_jobs_tenant_experiment_id"),
+        UniqueConstraint("tenant_id", "id", name="uq_jobs_tenant_id"),
+        UniqueConstraint("experiment_id", "type", name="uq_jobs_experiment_type"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id"], ["experiments.tenant_id", "experiments.id"], ondelete="CASCADE", name="fk_jobs_tenant_experiment"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id", "approval_decision_id"], ["decisions.tenant_id", "decisions.experiment_id", "decisions.id"], name="fk_jobs_tenant_approval"),
         Index("ix_jobs_status", "status"),
         # A quantum job may only exist for an approved decision. This is the
         # database-level twin of decision_engine.require_approval().
@@ -252,7 +261,7 @@ class Job(Base, TimestampMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     experiment_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("experiments.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     type: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -272,6 +281,8 @@ class OptimizerRunEvent(Base):
     __table_args__ = (
         UniqueConstraint("job_id", "sequence", name="uq_optimizer_event_job_sequence"),
         UniqueConstraint("job_id", "event_key", name="uq_optimizer_event_job_key"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id"], ["experiments.tenant_id", "experiments.id"], name="fk_optimizer_event_tenant_experiment"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id", "job_id"], ["jobs.tenant_id", "jobs.experiment_id", "jobs.id"], name="fk_optimizer_event_tenant_job"),
         CheckConstraint("sequence >= 1", name="ck_optimizer_event_sequence"),
         Index("ix_optimizer_event_job_sequence", "job_id", "sequence"),
     )
@@ -283,6 +294,23 @@ class OptimizerRunEvent(Base):
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     event_key: Mapped[str] = mapped_column(String(128), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ScientificPilot(Base):
+    """Append-only record of an explicitly requested, capped simulator pilot."""
+    __tablename__ = "scientific_pilots"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "request_hash", name="uq_scientific_pilot_request"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id"], ["experiments.tenant_id", "experiments.id"], ondelete="CASCADE", name="fk_scientific_pilots_tenant_experiment"),
+        Index("ix_scientific_pilots_experiment", "experiment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    experiment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -300,11 +328,15 @@ class Decision(Base):
             "outcome in ('APPROVED','REJECTED','INCONCLUSIVE')", name="ck_decisions_outcome"
         ),
         Index("ix_decisions_experiment", "experiment_id"),
+        UniqueConstraint("experiment_id", name="uq_decisions_experiment"),
+        UniqueConstraint("tenant_id", "experiment_id", "id", name="uq_decisions_tenant_experiment_id"),
+        UniqueConstraint("tenant_id", "id", name="uq_decisions_tenant_id"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id"], ["experiments.tenant_id", "experiments.id"], ondelete="CASCADE", name="fk_decisions_tenant_experiment"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     experiment_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("experiments.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     outcome: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -329,12 +361,13 @@ class EvidenceRecord(Base):
     __table_args__ = (
         CheckConstraint("status in ('DRAFT','FINALIZED')", name="ck_evidence_status"),
         UniqueConstraint("experiment_id", "sequence", name="uq_evidence_sequence"),
+        ForeignKeyConstraint(["tenant_id", "experiment_id"], ["experiments.tenant_id", "experiments.id"], ondelete="CASCADE", name="fk_evidence_records_tenant_experiment"),
         Index("ix_evidence_experiment", "experiment_id", "sequence"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     experiment_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("experiments.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -349,6 +382,17 @@ class EvidenceRecord(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+    __table_args__ = (Index("ix_refresh_sessions_tenant_user", "tenant_id", "user_id"), ForeignKeyConstraint(["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="CASCADE", name="fk_refresh_sessions_tenant_user"),)
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # --------------------------------------------------------------------------- #

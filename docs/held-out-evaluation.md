@@ -57,3 +57,15 @@ The earlier small evaluation used 12 graphs, 48 action samples, and 3 held-out g
 
 
 The retained dataset is [`artifacts/training-data-120-seed73.json`](../artifacts/training-data-120-seed73.json). The inactive candidate is [`artifacts/advisor-candidate-120-graphs.json`](../artifacts/advisor-candidate-120-graphs.json). The complete sanitized progress and training log is [`held-out-evaluation.log`](held-out-evaluation.log).
+
+## Predeclared multi-seed regression evaluation
+
+The single-seed result above is historical context only; it is not evidence that the P2 multi-seed criterion passed. The explicit offline runner is `backend/app/workers/evaluate_advisor_matrix.py`. It is not called by application startup, API routes, workers, CI activation logic, or runtime configuration. From `backend/`, invoke it with `python -m app.workers.evaluate_advisor_matrix --output ../artifacts/advisor-matrix`.
+
+Before evaluation, the code declares generator seeds `11, 23, 37, 53, 73`, split seeds `17, 29, 41`, 120 graphs per generated dataset, 25% holdout, the versioned reward policy, feature allow-list/scales/order, action grid, and minimum paired uplift of `0.01` versus historical average. The policy payload is fingerprinted in the report. Each split is graph-level (90 train and 30 holdout hashes); intersections are rejected. Hash overlap across dataset-seed groups is also rejected. Historical-average and seeded-random baselines are evaluated against the same held-out graph outcomes as the contextual policy. The JSON report includes dataset/model hashes, seeds, split hashes, paired outcomes, mean/spread/pass rate, provenance, and graph-size summaries for 4–5, 6–7, and 8-node graphs.
+
+Predeclared matrix gate: at least 80% of the 15 split runs must individually exceed `0.01` uplift over historical average, mean uplift over historical average must exceed `0.01`, and mean uplift over seeded-random must be positive. Per-size-band outcomes are reported for review and do not silently alter the threshold. Passing does not approve or activate a candidate. Regression tests cover policy and seed declaration, feature allow-list rejection, artifact hash/tamper and reproducibility checks in the trainer tests, and inactive/approval-required candidate boundaries.
+
+The full matrix generates 600 graphs, evaluates four actions per graph (2,400 simulator samples), then fits 15 split models. Aer runtime may make this expensive; do not replace the real run with fake-simulator fixtures when making a release decision. No multi-seed result is asserted here. Retain generated outputs for audit.
+
+Rollback: remove the generated `artifacts/advisor-matrix/` directory and revert the standalone evaluator, regression tests, trainer's paired-score reporting, and this documentation. No database migrations, runtime activation settings, model registry, suggestions endpoint, approval logic, or activation path are involved.

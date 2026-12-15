@@ -8,6 +8,7 @@ from app.services.advisor import (
     TrainingSample,
     extract_state_features,
 )
+from app.services.advisor_shadow import SHADOW_PROVENANCE, evaluate_shadow
 
 
 def _state() -> dict[str, float]:
@@ -126,3 +127,30 @@ def test_feature_extraction_rejects_invalid_graphs_and_non_finite_values():
 def test_seed_must_be_an_integer_not_a_boolean():
     with pytest.raises(ValueError, match="seed must be an integer"):
         HistoricalAverageAdvisor().suggest(_state(), seed=True)
+
+
+def test_shadow_defaults_disabled_and_operator_kill_switch(monkeypatch):
+    advisor = HistoricalAverageAdvisor()
+    monkeypatch.delenv("AETHER_ADVISOR_SHADOW_ENABLED", raising=False)
+    assert evaluate_shadow(advisor, _state(), 1) is None
+    monkeypatch.setenv("AETHER_ADVISOR_SHADOW_ENABLED", "true")
+    assert evaluate_shadow(advisor, _state(), 1) is not None
+    monkeypatch.setenv("AETHER_ADVISOR_SHADOW_ENABLED", "false")
+    assert evaluate_shadow(advisor, _state(), 1) is None
+
+
+def test_shadow_is_separate_provenance_and_cannot_mutate_domain_state(monkeypatch):
+    monkeypatch.setenv("AETHER_ADVISOR_SHADOW_ENABLED", "1")
+    domain_state = {
+        "experiment": {"status": "draft", "config": {"depth": 1}},
+        "decision": {"status": "pending"}, "evidence": [],
+        "budget": {"remaining": 10}, "jobs": [],
+    }
+    before = repr(domain_state)
+    result = evaluate_shadow(HistoricalAverageAdvisor(), _state(), 71)
+    assert result is not None
+    record = result.as_dict()
+    assert record["provenance"] == SHADOW_PROVENANCE
+    assert record["suggestion"]["seed"] == 71
+    assert repr(domain_state) == before
+    assert not set(record) & set(domain_state)

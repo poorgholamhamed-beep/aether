@@ -293,6 +293,35 @@ def test_a_classical_job_needs_no_approval(superuser_engine, two_tenants):
 
 
 # --------------------------------------------------------------------------- #
+# Composite tenant parent/child integrity (privileged direct DB access)
+# --------------------------------------------------------------------------- #
+
+
+def test_composite_tenant_relationships_reject_mismatches_on_insert_and_update(superuser_engine, two_tenants):
+    a, b = two_tenants["tenants"]["a"], two_tenants["tenants"]["b"]
+    exp_a, exp_b = two_tenants["experiments"]["a"], two_tenants["experiments"]["b"]
+    user_b = two_tenants["users"]["b"]
+    with pytest.raises(IntegrityError):
+        with superuser_engine.begin() as conn:
+            conn.execute(text("UPDATE experiments SET user_id=:uid WHERE id=:eid"), {"uid": user_b, "eid": exp_a})
+    with pytest.raises(IntegrityError):
+        with superuser_engine.begin() as conn:
+            conn.execute(text("INSERT INTO decisions (id, tenant_id, experiment_id, outcome, reason_codes, findings, policy_version, detail) VALUES (:id,:tid,:eid,'APPROVED','[]'::jsonb,'[]'::jsonb,'1','{}'::jsonb)"), {"id": uuid.uuid4(), "tid": a, "eid": exp_b})
+    # A valid same-tenant decision remains insertable and is referenced by a job.
+    decision_id = uuid.uuid4()
+    with superuser_engine.begin() as conn:
+        conn.execute(text("INSERT INTO decisions (id, tenant_id, experiment_id, outcome, reason_codes, findings, policy_version, detail) VALUES (:id,:tid,:eid,'APPROVED','[]'::jsonb,'[]'::jsonb,'1','{}'::jsonb)"), {"id": decision_id, "tid": a, "eid": exp_a})
+    with pytest.raises(IntegrityError):
+        with superuser_engine.begin() as conn:
+            conn.execute(text("INSERT INTO jobs (id, tenant_id, experiment_id, type, status, configuration, approval_decision_id) VALUES (:id,:tid,:eid,'quantum','QUEUED','{}'::jsonb,:did)"), {"id": uuid.uuid4(), "tid": b, "eid": exp_b, "did": decision_id})
+    with pytest.raises(IntegrityError):
+        with superuser_engine.begin() as conn:
+            conn.execute(text("INSERT INTO evidence_records (id, tenant_id, experiment_id, sequence, status, evidence_version, policy_version, parent_hash, manifest) VALUES (:id,:tid,:eid,1,'DRAFT','1','1','genesis','{}'::jsonb)"), {"id": uuid.uuid4(), "tid": a, "eid": exp_b})
+    with superuser_engine.begin() as conn:
+        conn.execute(text("INSERT INTO evidence_records (id, tenant_id, experiment_id, sequence, status, evidence_version, policy_version, parent_hash, manifest) VALUES (:id,:tid,:eid,1,'DRAFT','1','1','genesis','{}'::jsonb)"), {"id": uuid.uuid4(), "tid": a, "eid": exp_a})
+
+
+# --------------------------------------------------------------------------- #
 # Append-only tables and evidence immutability
 # --------------------------------------------------------------------------- #
 

@@ -16,7 +16,7 @@ from app.services.evidence import (
     EvidenceError,
     IntegrityViolation,
     verify_chain,
-    verify_record,
+    verify_persisted_metadata,
 )
 
 router = APIRouter(tags=["evidence"])
@@ -96,7 +96,18 @@ def verify_experiment_evidence(
         if row.status != "FINALIZED":
             continue
         try:
-            verify_record(row.manifest)
+            verify_persisted_metadata(
+                row.manifest,
+                {
+                    "experiment_id": row.experiment_id,
+                    "tenant_id": row.tenant_id,
+                    "evidence_version": row.evidence_version,
+                    "policy_version": row.policy_version,
+                    "parent_hash": row.parent_hash,
+                    "content_hash": row.content_hash,
+                    "manifest_hash": row.manifest_hash,
+                },
+            )
         except (IntegrityViolation, EvidenceError) as exc:
             problems.append(f"record {row.sequence}: {exc}")
 

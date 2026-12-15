@@ -181,6 +181,38 @@ def test_the_model_answer_keeps_only_cited_sentences():
     assert "removed" in result.note
 
 
+@pytest.mark.parametrize("bad_ref", ["[x]", "[0]", "[99]", "[1,2]"])
+def test_model_discards_malformed_and_out_of_range_references(bad_ref):
+    passages = _corpus().search("Aer simulator seed", limit=4)
+    result = answer_with_model(
+        "How do I seed the simulator?", passages,
+        _StubClient(f"Use seed_simulator for reproducibility {bad_ref}."),
+    )
+    assert result.kind == AnswerKind.NOT_COVERED
+    assert not result.claims
+
+
+def test_model_discards_fabricated_claim_with_in_range_citation():
+    passages = _corpus().search("Aer simulator seed", limit=4)
+    result = answer_with_model(
+        "How do I seed the simulator?", passages,
+        _StubClient("The moon is made of cheese and tastes delicious [1]."),
+    )
+    assert result.kind == AnswerKind.NOT_COVERED
+    assert not result.claims
+
+
+def test_model_preserves_correct_attribution_and_drops_uncited_sentence():
+    passages = _corpus().search("Aer simulator seed", limit=4)
+    result = answer_with_model(
+        "How do I seed the simulator?", passages,
+        _StubClient("Use seed_simulator for reproducibility [1]. This sentence has no reference."),
+    )
+    assert len(result.claims) == 1
+    assert result.claims[0].sources == (passages[0].citation(),)
+    assert "removed" in result.note
+
+
 def test_a_model_answer_with_no_citations_is_discarded():
     passages = _corpus().search("Aer simulator seed", limit=4)
     client = _StubClient("Quantum computers will solve everything soon.")
