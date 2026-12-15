@@ -260,7 +260,15 @@
     .kv { grid-template-columns: 1fr; gap: 2px var(--s3); }
     .kv dd { margin-bottom: var(--s3); }
   }
+  .monitor-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--s4); }
+  .monitor-plot { min-height:260px; min-width:0; }
+  .angle-table { width:100%; display:block; overflow:auto; max-height:220px; }
+  .angle-table td,.angle-table th { white-space:nowrap; padding-right:var(--s4); }
+  @media(max-width:700px) { .monitor-grid { grid-template-columns:1fr; } }
 </style>
+<!-- Plotly is pinned for reproducible chart behavior; interactive plots rely on CDN/network access. -->
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script src="./optimizer-monitor.js"></script>
 </head>
 <body>
 <div id="root"></div>
@@ -299,6 +307,11 @@ const state = {
   messages: [],
   asking: false,
   draft: "",
+  monitorStatus: "Not connected",
+  monitorRunStatus: "UNKNOWN",
+  monitorError: null,
+  olderLoading: false,
+  monitorSelectedJobId: null,
 };
 
 /* ---------------------------------------------------------------------- *
@@ -378,6 +391,7 @@ function saveTokens(t) {
 }
 
 function signOut() {
+  stopOptimizerMonitor();
   state.tokens = null;
   state.user = null;
   state.experiments = [];
@@ -437,6 +451,7 @@ function render() {
   if (!state.tokens) { root.innerHTML = authView(); wireAuth(); return; }
   root.innerHTML = shellView();
   wireShell();
+  syncOptimizerMonitor();
 }
 
 function authView() {
@@ -579,6 +594,7 @@ function detailView() {
   const candidate = spec.candidate || {};
 
   const canSubmit = experiment.status === "DRAFT";
+  const quantumJobs = (jobs || []).filter((j) => j.type === "quantum");
   const latest = evidence && evidence.length ? evidence[evidence.length - 1] : null;
   const sections = latest?.manifest?.sections || {};
   const comparison = sections.comparison || {};
@@ -611,6 +627,8 @@ function detailView() {
       ${lifecycle(experiment, decision, jobs, latest)}
     </div>
 
+    ${quantumJobs.length ? optimizerMonitorView(experiment.id, quantumJobs) : ""}
+
     ${decision ? `
     <div class="card">
       <div class="card-head">
@@ -633,12 +651,30 @@ function detailView() {
   </div>`;
 }
 
+function optimizerMonitorView(experimentId, jobs) {
+  const selected = jobs.find((j) => j.id === state.monitorSelectedJobId) || jobs[jobs.length - 1];
+  state.monitorSelectedJobId = selected.id;
+  const options = jobs.map((job) => `<option value="${esc(job.id)}" ${job.id === selected.id ? "selected" : ""}>${esc(job.id)} · ${esc(job.status)}</option>`).join("");
+  return `<section class="card" id="optimizer-monitor" data-experiment="${esc(experimentId)}" data-job="${esc(selected.id)}">
+    <div class="card-head"><div><h2>Live optimizer</h2><div class="muted" style="font-size:13px">Run ${esc(selected.id)}</div></div>
+      ${jobs.length > 1 ? `<label class="muted" for="monitor-run-select">Run <select id="monitor-run-select" aria-label="Select quantum run">${options}</select></label>` : ""}
+      <div class="row"><span id="monitor-status">${badge(state.monitorStatus, state.monitorStatus === "Connected" ? "ok" : "warn")}</span>
+        <span id="monitor-run-status">${badge(`Run ${state.monitorRunStatus}`, "mute")}</span></div></div>
+    <div id="monitor-error">${state.monitorError ? `<div class="err"><span class="tag">monitor</span><span>${esc(state.monitorError)}</span></div>` : ""}</div>
+    <div class="monitor-grid"><div><div class="eyebrow">Expected cut vs evaluation</div><div id="monitor-cut" class="monitor-plot" aria-label="Expected cut chart"></div></div>
+      <div><div class="eyebrow">Approximation ratio vs evaluation</div><div id="monitor-ratio" class="monitor-plot" aria-label="Approximation ratio chart"></div></div></div>
+    <div class="card-head" style="margin-top:var(--s4)"><h2>Latest parameters by layer</h2>
+      <button class="btn small" id="older-events" ${state.olderLoading ? "disabled" : ""}>${state.olderLoading ? "Loading…" : "Load older history"}</button></div>
+    <div id="monitor-angles" class="muted">Waiting for parameter values…</div>
+  </section>`;
+}
+
 function lifecycle(experiment, decision, jobs, latest) {
   const order = ["DRAFT", "BASELINE_DONE", "DECIDED", "FINALIZED"];
   const idx = order.indexOf(experiment.status);
   const done = (step) => idx >= order.indexOf(step) || experiment.status === "FINALIZED";
   const classical = (jobs || []).find((j) => j.type === "classical");
-  const quantum = (jobs || []).find((j) => j.type === "quantum");
+  const quantum = (jobs || []).filter((j) => j.type === "quantum").at(-1);
 
   const step = (state_, title, body) => `
     <div class="step ${state_}">
@@ -777,6 +813,189 @@ function newExperimentView() {
         </div>
       </div>
     </div>`;
+}
+
+/* --------------------------------------------------------- live optimizer --- */
+let monitorSession = null;
+function stopOptimizerMonitor() {
+  if (!monitorSession) return;
+  monitorSession.stopped = true;
+  clearTimeout(monitorSession.reconnectTimer);
+  if (monitorSession.frame) cancelAnimationFrame(monitorSession.frame);
+  clearTimeout(monitorSession.stableTimer);
+  if (monitorSession.socket) { monitorSession.socket.onclose = null; monitorSession.socket.close(); }
+  if (window.Plotly) for (const id of ["monitor-cut", "monitor-ratio"]) {
+    const plot = document.getElementById(id); if (plot) Plotly.purge(plot);
+  }
+  monitorSession = null;
+}
+function monitorUpdateStatus(label, error = null) {
+  if (!monitorSession) return;
+  state.monitorStatus = label; state.monitorError = error;
+  const status = document.getElementById("monitor-status");
+  if (status) status.innerHTML = badge(label, label === "Connected" ? "ok" : label === "Failed" ? "bad" : "warn");
+  const err = document.getElementById("monitor-error");
+  if (err) err.innerHTML = error ? `<div class="err"><span class="tag">monitor</span><span>${esc(error)}</span></div>` : "";
+}
+function syncOptimizerMonitor() {
+  const el = document.getElementById("optimizer-monitor");
+  const expId = el?.dataset.experiment, jobId = el?.dataset.job;
+  if (!expId || !jobId || !state.tokens) { stopOptimizerMonitor(); return; }
+  const runSelector = document.getElementById("monitor-run-select");
+  if (runSelector) runSelector.onchange = () => { state.monitorSelectedJobId = runSelector.value; render(); };
+  if (monitorSession?.jobId === jobId && !monitorSession.stopped) { scheduleMonitorPaint(monitorSession); return; }
+  stopOptimizerMonitor();
+  monitorSession = { jobId, experimentId: expId, core: OptimizerMonitorState.createState(jobId), socket:null,
+    stopped:false, reconnects:0, reconnectTimer:null, stableTimer:null, frame:null, historyBusy:false, olderBusy:false,
+    olderBeforeSequence:null, olderExhausted:false, angleSequence:null };
+  renderMonitorCharts(monitorSession);
+  connectMonitor(monitorSession);
+  const older = document.getElementById("older-events");
+  if (older) older.onclick = () => loadOlderHistory(monitorSession);
+  updateOlderHistoryButton(monitorSession);
+}
+function updateOlderHistoryButton(session) {
+  const button = document.getElementById("older-events");
+  if (!button || !session) return;
+  const full = session.core.olderPoints.length >= OptimizerMonitorState.MAX_POINTS &&
+    session.core.olderAngles.length >= OptimizerMonitorState.MAX_ANGLE_HISTORY;
+  button.disabled = session.olderBusy || session.olderExhausted || full;
+  button.textContent = session.olderBusy ? "Loading…" : full ? "History window full" : session.olderExhausted ? "No older history" : "Load older history";
+}
+function monitorJobUrl(session) {
+  return `${API}${PREFIX}/experiments/${encodeURIComponent(session.experimentId)}/jobs/${encodeURIComponent(session.jobId)}`;
+}
+function monitorUrl(session, extra = "") {
+  return `${monitorJobUrl(session)}/events${extra}`;
+}
+async function fetchMonitorPage(session, query) {
+  const res = await fetch(monitorUrl(session, query), { headers: { Authorization:`Bearer ${state.tokens.access_token}` } });
+  if (res.status === 401 && state.tokens?.refresh_token && await tryRefresh()) return fetchMonitorPage(session, query);
+  if (!res.ok) throw new Error(`Event history request failed (${res.status})`);
+  const data = await res.json();
+  return Array.isArray(data) ? {events:data,nextBeforeSequence:null,nextAfterSequence:null} : {
+    events:data.events || data.items || [],
+    nextBeforeSequence:data.next_before_sequence ?? null,
+    nextAfterSequence:data.next_after_sequence ?? null,
+  };
+}
+async function fetchMonitorEvents(session, query) {
+  return (await fetchMonitorPage(session, query)).events;
+}
+async function recoverMonitorGap(session) {
+  if (session.historyBusy || session.stopped) return;
+  session.historyBusy = true;
+  try {
+    while (!session.stopped) {
+      const rows = await fetchMonitorEvents(session, `?after_sequence=${session.core.lastSequence}&limit=500`);
+      if (session.stopped || !rows.length) break;
+      OptimizerMonitorState.applyHistory(session.core, rows);
+      scheduleMonitorPaint(session);
+      if (rows.length < 500) break;
+    }
+  } catch (e) { if (!session.stopped) monitorUpdateStatus("Replaying history", e.message); }
+  finally { session.historyBusy = false; }
+}
+async function loadOlderHistory(session) {
+  if (!session || session !== monitorSession || session.olderBusy || session.olderExhausted) return;
+  const full = session.core.olderPoints.length >= OptimizerMonitorState.MAX_POINTS &&
+    session.core.olderAngles.length >= OptimizerMonitorState.MAX_ANGLE_HISTORY;
+  if (full) { updateOlderHistoryButton(session); return; }
+  session.olderBusy = true;
+  updateOlderHistoryButton(session);
+  try {
+    const first = session.core.olderPoints[0]?.sequence || session.core.olderAngles[0]?.sequence ||
+      session.core.points[0]?.sequence || session.core.angles[0]?.sequence || session.core.lastSequence;
+    const before = session.olderBeforeSequence ?? first;
+    const page = await fetchMonitorPage(session, `?before_sequence=${before}&limit=500`);
+    if (session.stopped) return;
+    // Older rows are inserted into the bounded chart window without changing the live cursor.
+    OptimizerMonitorState.applyOlderHistory(session.core, page.events);
+    session.olderBeforeSequence = page.nextBeforeSequence;
+    session.olderExhausted = page.nextBeforeSequence === null || page.events.length === 0;
+    scheduleMonitorPaint(session);
+  } catch (e) { monitorUpdateStatus("Connected", e.message); }
+  finally { session.olderBusy=false; updateOlderHistoryButton(session); }
+}
+async function connectMonitor(session) {
+  if (session.stopped || session !== monitorSession) return;
+  try {
+    let ticketRes = await fetch(`${monitorJobUrl(session)}/stream-ticket`, { method:"POST", headers:{
+      "Content-Type":"application/json", Authorization:`Bearer ${state.tokens.access_token}` }, body:"{}" });
+    if (ticketRes.status === 401 && state.tokens?.refresh_token && await tryRefresh()) return connectMonitor(session);
+    if (!ticketRes.ok) {
+      if ([401, 403, 404].includes(ticketRes.status)) {
+        session.stopped = true;
+        monitorUpdateStatus("Failed", `Stream ticket request refused (${ticketRes.status})`);
+        return;
+      }
+      throw new Error(`Stream ticket request failed (${ticketRes.status})`);
+    }
+    const { ticket } = await ticketRes.json();
+    if (session.stopped || session !== monitorSession) return;
+    const base = new URL(API);
+    const socket = new WebSocket(`${base.protocol === "https:" ? "wss:" : "ws:"}//${base.host}${PREFIX}/ws/jobs/${encodeURIComponent(session.jobId)}`);
+    session.socket = socket;
+    socket.onopen = () => {
+      socket.send(JSON.stringify({type:"auth", ticket, last_sequence:session.core.lastSequence}));
+      monitorUpdateStatus("Connected");
+      clearTimeout(session.stableTimer);
+      session.stableTimer=setTimeout(()=>{session.reconnects=0;},10000);
+    };
+    socket.onmessage = (message) => {
+      let event; try { event=JSON.parse(message.data); } catch { session.core.rejected++; monitorUpdateStatus("Connected", "Invalid JSON event received"); return; }
+      const result=OptimizerMonitorState.applyEvent(session.core,event);
+      if (result === "gap") { recoverMonitorGap(session); return; }
+      if (result === "invalid") { monitorUpdateStatus("Connected", "Ignored malformed event"); return; }
+      if (event.event_type === "run_completed") monitorUpdateStatus("Completed");
+      if (event.event_type === "run_failed") monitorUpdateStatus("Failed");
+      scheduleMonitorPaint(session);
+    };
+    socket.onerror = () => { if (!session.stopped) monitorUpdateStatus("Connection error"); };
+    socket.onclose = () => {
+      clearTimeout(session.stableTimer);
+      if (session.stopped || session !== monitorSession) return;
+      if (session.core.status === "SUCCEEDED" || session.core.status === "FAILED") {
+        monitorUpdateStatus(session.core.status === "SUCCEEDED" ? "Completed" : "Failed");
+        return;
+      }
+      monitorUpdateStatus("Reconnecting");
+      const delay=Math.min(30000,500*Math.pow(2,session.reconnects++));
+      session.reconnectTimer=setTimeout(() => connectMonitor(session),delay);
+    };
+  } catch (e) {
+    if (session.stopped) return;
+    monitorUpdateStatus("Reconnecting", e.message);
+    const delay=Math.min(30000,500*Math.pow(2,session.reconnects++));
+    session.reconnectTimer=setTimeout(() => connectMonitor(session),delay);
+  }
+}
+function scheduleMonitorPaint(session) {
+  if (session.frame || session.stopped) return;
+  session.frame=requestAnimationFrame(() => { session.frame=null; if (!session.stopped && session === monitorSession) renderMonitorCharts(session); });
+}
+function renderMonitorCharts(session) {
+  state.monitorRunStatus = session.core.status;
+  const runStatus = document.getElementById("monitor-run-status");
+  if (runStatus) runStatus.innerHTML = badge(`Run ${session.core.status}`, session.core.status === "SUCCEEDED" ? "ok" : session.core.status === "FAILED" ? "bad" : "warn");
+  if (!window.Plotly) {
+    monitorUpdateStatus("Charts unavailable", "Plotly CDN could not be loaded; angle data and live event state remain available in memory.");
+  } else {
+    const points=[...session.core.olderPoints,...session.core.points].sort((a,b)=>a.sequence-b.sequence);
+    const layout={paper_bgcolor:"transparent",plot_bgcolor:"transparent",font:{color:"#9aa6bd"},margin:{l:48,r:12,t:8,b:40},xaxis:{title:"Evaluation",gridcolor:"#232b3d"},yaxis:{gridcolor:"#232b3d"},autosize:true,uirevision:session.jobId};
+    const opts={responsive:true,displaylogo:false};
+    const cut=document.getElementById("monitor-cut"), ratio=document.getElementById("monitor-ratio");
+    if(cut) Plotly.react(cut,[{x:points.map(p=>p.evaluation),y:points.map(p=>p.expected_cut),type:"scatter",mode:"lines+markers",name:"Expected cut",connectgaps:false,line:{color:"#6ea8fe"}}],{...layout,yaxis:{...layout.yaxis,title:"Expected cut"}},opts);
+    if(ratio) Plotly.react(ratio,[{x:points.map(p=>p.evaluation),y:points.map(p=>p.approximation_ratio),type:"scatter",mode:"lines+markers",name:"Approximation ratio",connectgaps:false,line:{color:"#4ade80"}}],{...layout,yaxis:{...layout.yaxis,title:"Approximation ratio"}},opts);
+  }
+  const angle=document.getElementById("monitor-angles"), latest=session.core.angles.at(-1);
+  if(angle && latest) {
+    const snapshots=[...session.core.olderAngles,...session.core.angles].sort((a,b)=>a.sequence-b.sequence);
+    const chosen=snapshots.find((s)=>s.sequence===session.angleSequence)||latest;
+    const count=Math.max(chosen.gamma?.length||0,chosen.beta?.length||0);
+    angle.innerHTML=`<label class="muted" for="angle-snapshot">Snapshot </label><select id="angle-snapshot" class="select">${snapshots.slice().reverse().map((s)=>`<option value="${s.sequence}" ${s.sequence===chosen.sequence?"selected":""}>${s.sequence===latest.sequence?"Latest":"Evaluation "+esc(s.evaluation??"—")}</option>`).join("")}</select><table class="angle-table"><thead><tr><th>Layer</th><th>γ (gamma)</th><th>β (beta)</th></tr></thead><tbody>${Array.from({length:count},(_,i)=>`<tr><td>${i+1}</td><td>${chosen.gamma?.[i] == null ? "—" : esc(fmtNum(chosen.gamma[i],5))}</td><td>${chosen.beta?.[i] == null ? "—" : esc(fmtNum(chosen.beta[i],5))}</td></tr>`).join("")}</tbody></table>`;
+    document.getElementById("angle-snapshot").onchange=(e)=>{session.angleSequence=Number(e.target.value);scheduleMonitorPaint(session);};
+  }
 }
 
 /* ---------------------------------------------------------------------- *
@@ -1051,6 +1270,8 @@ async function loadExperiments() {
 }
 
 async function openExperiment(id) {
+  if (state.selected !== id) state.monitorSelectedJobId = null;
+  stopOptimizerMonitor();
   state.selected = id;
   state.loading.detail = true;
   state.detail = null;

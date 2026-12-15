@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime
 from typing import Any, Literal
@@ -107,6 +108,37 @@ class ExperimentSpec(BaseModel):
             if name in candidate and candidate[name] is not None:
                 if not isinstance(candidate[name], str):
                     raise ValueError(f"candidate.{name} must be a string")
+        optimizer = candidate.get("optimizer")
+        if optimizer is not None:
+            if not isinstance(optimizer, dict):
+                raise ValueError("candidate.optimizer must be an object")
+            unsupported = set(optimizer) - {"algorithm", "max_evaluations", "initial_step"}
+            if unsupported:
+                raise ValueError(
+                    "candidate.optimizer has unsupported fields: "
+                    + ", ".join(sorted(unsupported))
+                )
+            if optimizer.get("algorithm", "coordinate_pattern_search_v1") != "coordinate_pattern_search_v1":
+                raise ValueError("candidate.optimizer.algorithm is unsupported")
+            max_evaluations = optimizer.get("max_evaluations", 8)
+            if (
+                isinstance(max_evaluations, bool)
+                or not isinstance(max_evaluations, int)
+                or not 3 <= max_evaluations <= 12
+            ):
+                raise ValueError("candidate.optimizer.max_evaluations must be an integer from 3 to 12")
+            initial_step = optimizer.get("initial_step", 0.25)
+            if (
+                isinstance(initial_step, bool)
+                or not isinstance(initial_step, (int, float))
+                or not math.isfinite(initial_step)
+                or not 0.01 <= initial_step <= 1.0
+            ):
+                raise ValueError("candidate.optimizer.initial_step must be finite and between 0.01 and 1.0")
+            if candidate.get("depth", 0) < 1:
+                raise ValueError("candidate.optimizer requires candidate.depth >= 1")
+            if candidate.get("shots", 1024) > 4096:
+                raise ValueError("candidate.optimizer permits at most 4096 shots per evaluation")
         return candidate
 
     @model_validator(mode="after")

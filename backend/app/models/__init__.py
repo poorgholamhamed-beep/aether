@@ -266,6 +266,26 @@ class Job(Base, TimestampMixin):
     )
 
 
+class OptimizerRunEvent(Base):
+    """Append-only, durable optimizer event envelope."""
+    __tablename__ = "optimizer_run_events"
+    __table_args__ = (
+        UniqueConstraint("job_id", "sequence", name="uq_optimizer_event_job_sequence"),
+        UniqueConstraint("job_id", "event_key", name="uq_optimizer_event_job_key"),
+        CheckConstraint("sequence >= 1", name="ck_optimizer_event_sequence"),
+        Index("ix_optimizer_event_job_sequence", "job_id", "sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=False)
+    experiment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("experiments.id"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class DecisionOutcome:
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
@@ -408,6 +428,7 @@ TENANT_SCOPED_TABLES: tuple[str, ...] = (
     "code_artifacts",
     "experiments",
     "jobs",
+    "optimizer_run_events",
     "decisions",
     "evidence_records",
     "policies",
@@ -433,6 +454,7 @@ __all__ = [
     "JobStatus",
     "JobType",
     "Message",
+    "OptimizerRunEvent",
     "Policy",
     "Tenant",
     "User",

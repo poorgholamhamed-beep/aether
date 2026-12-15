@@ -18,6 +18,7 @@ from app.services.experiments import comparison_quality
 from app.services.quantum import (
     Measurement,
     QuantumBackendUnavailable,
+    optimize_maxcut_candidate,
     run_maxcut_candidate,
 )
 
@@ -45,6 +46,42 @@ def test_a_measured_run_reports_everything_needed_to_repeat_it():
     assert m.simulator_version.startswith("qiskit-aer")
     assert sum(m.counts.values()) == 512
     assert len(m.best_assignment) == PENTAGON["n_nodes"]
+
+
+def test_explicit_angles_are_reported_with_the_measured_expected_cut():
+    gamma, beta = [0.37, 0.82], [0.19, 0.43]
+    m = run_maxcut_candidate(PENTAGON, depth=2, shots=512, seed=23, gamma=gamma, beta=beta)
+    assert m.gamma == tuple(gamma)
+    assert m.beta == tuple(beta)
+    expected = sum(
+        m.counts[bits] * sum(w for u, v, w in [(0,1,1.0),(1,2,1.0),(2,3,1.0),(3,4,1.0),(4,0,1.0)]
+                            if ((int(bits, 2) >> u) & 1) != ((int(bits, 2) >> v) & 1))
+        for bits in m.counts
+    ) / m.shots
+    assert m.expected_cut == pytest.approx(expected)
+
+
+def test_bounded_optimizer_counts_fresh_validation_in_total_evaluations():
+    seen = []
+    reserved = []
+    m = optimize_maxcut_candidate(
+        TRIANGLE, depth=1, shots=64, seed=31, max_evaluations=3,
+        on_evaluation_start=reserved.append,
+        on_evaluation=lambda number, result: seen.append((number, result.seed)),
+    )
+    assert reserved == [1, 2, 3]
+    assert [number for number, _ in seen] == [1, 2, 3]
+    assert [seed for _, seed in seen] == [31, 32, 33]
+    assert m.optimizer["configured_max_evaluations"] == 3
+    assert m.optimizer["actual_evaluations"] == 3
+    assert m.seed == 33  # final independently seeded validation sample
+    assert list(m.gamma) == m.optimizer["selected_gamma"]
+    assert list(m.beta) == m.optimizer["selected_beta"]
+
+
+def test_optimizer_rejects_a_budget_that_cannot_include_search_and_validation():
+    with pytest.raises(ValueError, match="from 3 to 12"):
+        optimize_maxcut_candidate(TRIANGLE, depth=1, shots=32, seed=1, max_evaluations=2)
 
 
 def test_the_same_seed_gives_the_same_counts():

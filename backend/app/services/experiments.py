@@ -63,6 +63,20 @@ def _as_estimate(raw: Any) -> dict[str, Any] | None:
     return {"value": raw, "provenance": "estimated"}
 
 
+def _scale_per_evaluation_estimate(raw: Any, evaluations: int) -> dict[str, Any] | None:
+    """Aggregate a per-circuit cost/runtime estimate for an optimizer run."""
+    estimate = _as_estimate(raw)
+    if estimate is None or evaluations == 1:
+        return estimate
+    scaled = dict(estimate)
+    if "value" in scaled:
+        scaled["value"] = _float(scaled["value"]) * evaluations
+    if scaled.get("ci95"):
+        low, high = scaled["ci95"]
+        scaled["ci95"] = [_float(low) * evaluations, _float(high) * evaluations]
+    return scaled
+
+
 def build_evaluation(
     spec: dict[str, Any], baseline_result: dict[str, Any]
 ) -> de.Evaluation:
@@ -73,6 +87,12 @@ def build_evaluation(
     """
     problem = spec.get("problem", {})
     candidate_spec = spec.get("candidate", {}) or {}
+    optimizer_spec = candidate_spec.get("optimizer")
+    optimizer_evaluations = (
+        int((optimizer_spec or {}).get("max_evaluations", 8))
+        if optimizer_spec is not None
+        else 1
+    )
     n_nodes = int(problem.get("n_nodes", 0))
 
     candidate = de.Candidate(
@@ -124,8 +144,11 @@ def build_evaluation(
     # Platform defaults always apply; user constraints only add restrictions.
     constraints = list(PLATFORM_DEFAULT_CONSTRAINTS) + constraints
 
-    cost = _as_estimate(candidate_spec.get("cost_estimate"))
-    runtime = _as_estimate(candidate_spec.get("runtime_estimate"))
+    # For an opt-in multi-evaluation optimizer, supplied cost/runtime figures are
+    # estimates for one circuit evaluation. Aggregate them before the decision
+    # engine applies its hard ceilings; it remains the only approval authority.
+    cost = _scale_per_evaluation_estimate(candidate_spec.get("cost_estimate"), optimizer_evaluations)
+    runtime = _scale_per_evaluation_estimate(candidate_spec.get("runtime_estimate"), optimizer_evaluations)
     quality = _as_estimate(candidate_spec.get("quality_estimate"))
 
     return de.Evaluation(
@@ -162,8 +185,16 @@ def build_evaluation(
             if quality
             else None
         ),
-        cost_pessimistic=candidate_spec.get("cost_pessimistic"),
-        runtime_pessimistic=candidate_spec.get("runtime_pessimistic"),
+        cost_pessimistic=(
+            _float(candidate_spec["cost_pessimistic"]) * optimizer_evaluations
+            if candidate_spec.get("cost_pessimistic") is not None
+            else None
+        ),
+        runtime_pessimistic=(
+            _float(candidate_spec["runtime_pessimistic"]) * optimizer_evaluations
+            if candidate_spec.get("runtime_pessimistic") is not None
+            else None
+        ),
     )
 
 

@@ -68,6 +68,14 @@ def test_dataset_is_deterministic_tagged_synthetic_and_hash_verified():
     assert all(sample["sample_id"].startswith("sha256:") for sample in first["samples"])
 
 
+def test_dataset_resamples_duplicate_graphs_for_independent_holdout_instances():
+    dataset = generate_dataset(instances=66, seed=73, simulator=_fake_simulator)
+    instance_hashes = {sample["instance_hash"] for sample in dataset["samples"]}
+
+    assert dataset["instance_count"] == 66
+    assert len(instance_hashes) == 66
+
+
 def test_reward_applies_fixed_large_penalty_for_constraint_violation():
     dataset = generate_dataset(instances=1, seed=9, min_nodes=4, max_nodes=4, simulator=_fake_simulator)
 
