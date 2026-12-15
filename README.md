@@ -19,13 +19,28 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
+| **7 — Learning advisor** | In progress. Deterministic historical-average advisor and numeric feature allow-list are implemented offline; no live experiment integration or learned-model activation yet |
 
-291 tests cover the platform. Against PostgreSQL 16, 285 pass and the six
-sandbox-container tests skip unless the `aether-sandbox:latest` image is
-available; with it, all 291 pass (no xfail markers remain). `docs/test-report.md`
-is an independent validation report over the scientific contract and the
-technical surface. See `docs/validation.md` for what each gate covers and
+300 tests cover the platform. In this sandbox, 203 pass and 97 skip: most require
+PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
+PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
+the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
+updated suite has not yet been rerun against PostgreSQL. `docs/test-report.md` is an
+independent validation report over the scientific contract and the technical
+surface. See `docs/validation.md` for what each gate covers and
 `docs/LIMITATIONS.md` for what the system deliberately does not do.
+
+### Phase 7 boundary
+
+The advisor recommends candidate settings only; it does not create quality,
+cost, or runtime evidence, edit constraints, approve experiments, or queue
+quantum jobs. The first implementation ranks historically observed configurations
+by mean reward and resolves ties deterministically from the supplied seed. Its
+action space is limited to `depth`, `shots`, and the already-supported Aer backend;
+optimizer and initial-parameter strategies remain unsupported until the execution
+runner implements them. Advisor features are numeric and allow-listed so names,
+notes, source code, and other free text cannot enter a training sample. The next
+Phase 7 step is seeded synthetic-data generation and held-out baseline evaluation.
 
 ## Layout
 
