@@ -21,7 +21,7 @@ every finished experiment produces an immutable, hashed evidence record.
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 | **7 — Learning advisor** | In progress. Deterministic historical-average advisor and numeric feature allow-list are implemented offline; no live experiment integration or learned-model activation yet |
 
-300 tests cover the platform. In this sandbox, 203 pass and 97 skip: most require
+305 tests cover the platform. In this sandbox, 208 pass and 97 skip: most require
 PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
 PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
 the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
@@ -39,8 +39,23 @@ by mean reward and resolves ties deterministically from the supplied seed. Its
 action space is limited to `depth`, `shots`, and the already-supported Aer backend;
 optimizer and initial-parameter strategies remain unsupported until the execution
 runner implements them. Advisor features are numeric and allow-listed so names,
-notes, source code, and other free text cannot enter a training sample. The next
-Phase 7 step is seeded synthetic-data generation and held-out baseline evaluation.
+notes, source code, and other free text cannot enter advisor features. A synthetic
+data worker now generates seeded MaxCut samples over four supported QAOA settings,
+stores a versioned reward-policy description, and hashes the canonical dataset.
+The first generated dataset is still synthetic-only and is not yet a trained or
+activated model.
+
+Run the worker from `backend/`:
+
+```sh
+python -m app.workers.generate_training_data \
+  --instances 12 --seed 7 --output ../artifacts/phase7-training.json
+```
+
+Its progress logs report instance/sample counts and the final dataset hash; they do
+not log graph features or free text. The next step is a held-out evaluation harness
+and then offline contextual-bandit training, both gated against the historical
+average baseline.
 
 ## Layout
 
@@ -65,9 +80,10 @@ aether/
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
-    │   └── services/     # decision_engine, evidence, baseline, retrieval, assistant, quantum, sandbox, sandbox_runner
+    │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, sandbox
+    │   └── workers/      # quantum job worker and synthetic Phase 7 data generator
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 291 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 305 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
