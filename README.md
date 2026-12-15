@@ -52,8 +52,6 @@ approval is still required. The decision engine remains unchanged and the sole
 experiment approval authority. See
 [the held-out evaluation record](docs/held-out-evaluation.md) for seeds,
 hashes, split sizes, and aggregate metrics.
-See the [development roadmap](docs/development-roadmap.md) for the recommended
-milestones and release gates.
 
 ### Live QAOA monitor and bounded search
 
