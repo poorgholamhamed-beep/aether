@@ -22,7 +22,7 @@ certainty from a finite number of shots.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 Edge = tuple[int, int, float]
@@ -57,6 +57,10 @@ class Measurement:
     qubits: int
     n_parameters: int
     counts: dict[str, int]
+    expected_cut: float = 0.0
+    gamma: tuple[float, ...] = ()
+    beta: tuple[float, ...] = ()
+    optimizer: dict[str, Any] | None = None
 
     def cut_interval(self, optimal_cut: float) -> tuple[float, float]:
         """The 95% interval for the best cut value this candidate can reach.
@@ -85,6 +89,9 @@ class Measurement:
             "qubits": self.qubits,
             "n_parameters": self.n_parameters,
             "counts": self.counts,
+            "expected_cut": self.expected_cut,
+            "angles": {"gamma": list(self.gamma), "beta": list(self.beta)},
+            "optimizer": self.optimizer,
             "method": "qaoa_aer",
             "provenance": "measured",
         }
@@ -143,13 +150,18 @@ def _qaoa_parameters(depth: int) -> list[tuple[float, float]]:
     return [((i + 1) * math.pi / (2 * depth), math.pi / 4) for i in range(depth)]
 
 
-def _build_circuit(n: int, edges: Sequence[Edge], depth: int):
+def _build_circuit(
+    n: int,
+    edges: Sequence[Edge],
+    depth: int,
+    angles: Sequence[tuple[float, float]] | None = None,
+):
     from qiskit import QuantumCircuit
 
     circuit = QuantumCircuit(n, n)
     circuit.h(range(n))
 
-    for gamma, beta in _qaoa_parameters(depth):
+    for gamma, beta in angles if angles is not None else _qaoa_parameters(depth):
         # Problem unitary: phase each edge by its weight when the endpoints differ.
         for u, v, w in edges:
             if w == 0.0:
@@ -172,6 +184,8 @@ def run_maxcut_candidate(
     shots: int,
     seed: int,
     backend: str = "aer_simulator",
+    gamma: Sequence[float] | None = None,
+    beta: Sequence[float] | None = None,
 ) -> Measurement:
     """Run QAOA on Aer and return the measured result.
 
@@ -201,7 +215,19 @@ def run_maxcut_candidate(
     if depth < 0:
         raise ValueError("depth must be non-negative")
 
-    circuit = _build_circuit(n, edges, depth)
+    if gamma is None and beta is None:
+        angle_pairs = _qaoa_parameters(depth)
+    elif gamma is None or beta is None or len(gamma) != depth or len(beta) != depth:
+        raise ValueError("gamma and beta must both contain one finite angle per layer")
+    else:
+        if any(
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            for value in (*gamma, *beta)
+        ):
+            raise ValueError("gamma and beta angles must be finite numbers")
+        angle_pairs = [(float(g), float(b)) for g, b in zip(gamma, beta)]
+
+    circuit = _build_circuit(n, edges, depth, angle_pairs)
 
     if backend == "aer_simulator_noisy":
         # Aer picks a method that supports the noise model; no method is forced,
@@ -249,6 +275,112 @@ def run_maxcut_candidate(
         qubits=n,
         n_parameters=len(_qaoa_parameters(depth)),
         counts=counts,
+        expected_cut=float(weighted_total / shots),
+        gamma=tuple(gamma_value for gamma_value, _ in angle_pairs),
+        beta=tuple(beta_value for _, beta_value in angle_pairs),
+    )
+
+
+def optimize_maxcut_candidate(
+    problem: dict[str, Any],
+    *,
+    depth: int,
+    shots: int,
+    seed: int,
+    backend: str = "aer_simulator",
+    max_evaluations: int = 8,
+    initial_step: float = 0.25,
+    on_evaluation_start: Any | None = None,
+    on_evaluation: Any | None = None,
+) -> Measurement:
+    """Run a deterministic bounded coordinate search and independent validation.
+
+    ``max_evaluations`` includes the final validation circuit. Search always uses
+    at least an initial point and one angle perturbation before that validation.
+    A fresh deterministic simulator seed is used for each evaluation so selecting
+    an angle set does not reuse the validation sample.
+    """
+    if depth <= 0:
+        raise ValueError("the coordinate optimizer requires depth >= 1")
+    if isinstance(max_evaluations, bool) or not isinstance(max_evaluations, int) or not 3 <= max_evaluations <= 12:
+        raise ValueError("max_evaluations must be an integer from 3 to 12")
+    if isinstance(initial_step, bool) or not isinstance(initial_step, (int, float)) or not math.isfinite(initial_step) or not 0.01 <= initial_step <= 1.0:
+        raise ValueError("initial_step must be finite and between 0.01 and 1.0")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+
+    best_angles = _qaoa_parameters(depth)
+    initial_gamma = [pair[0] for pair in best_angles]
+    initial_beta = [pair[1] for pair in best_angles]
+    evaluation_number = 0
+
+    def evaluate(gamma_values: list[float], beta_values: list[float]) -> Measurement:
+        nonlocal evaluation_number
+        next_evaluation = evaluation_number + 1
+        if on_evaluation_start is not None:
+            on_evaluation_start(next_evaluation)
+        measurement = run_maxcut_candidate(
+            problem,
+            depth=depth,
+            shots=shots,
+            seed=seed + evaluation_number,
+            backend=backend,
+            gamma=gamma_values,
+            beta=beta_values,
+        )
+        evaluation_number = next_evaluation
+        if on_evaluation is not None:
+            on_evaluation(evaluation_number, measurement)
+        return measurement
+
+    best_measurement = evaluate(initial_gamma, initial_beta)
+    search_evaluations = max_evaluations - 2  # initial point and validation also consume evaluations
+    step = float(initial_step)
+    misses = 0
+    search_count = 0
+    coordinate_count = 2 * depth
+
+    while search_count < search_evaluations:
+        gamma_values = [pair[0] for pair in best_angles]
+        beta_values = [pair[1] for pair in best_angles]
+        coordinate = search_count % coordinate_count
+        layer = coordinate // 2
+        cycle = search_count // coordinate_count
+        direction = 1.0 if (cycle + coordinate) % 2 == 0 else -1.0
+        if coordinate % 2 == 0:
+            gamma_values[layer] = (gamma_values[layer] + direction * step) % (2.0 * math.pi)
+        else:
+            beta_values[layer] = (beta_values[layer] + direction * step) % (2.0 * math.pi)
+
+        candidate_measurement = evaluate(gamma_values, beta_values)
+        search_count += 1
+        if candidate_measurement.expected_cut > best_measurement.expected_cut + 1e-12:
+            best_measurement = candidate_measurement
+            best_angles = list(zip(gamma_values, beta_values))
+            misses = 0
+        else:
+            misses += 1
+            if misses >= coordinate_count:
+                step *= 0.5
+                misses = 0
+                if step < 0.01:
+                    break
+
+    selected_gamma = [pair[0] for pair in best_angles]
+    selected_beta = [pair[1] for pair in best_angles]
+    validation = evaluate(selected_gamma, selected_beta)
+    return replace(
+        validation,
+        optimizer={
+            "algorithm": "coordinate_pattern_search_v1",
+            "configured_max_evaluations": max_evaluations,
+            "actual_evaluations": evaluation_number,
+            "initial_step": float(initial_step),
+            "final_step": step,
+            "selected_gamma": selected_gamma,
+            "selected_beta": selected_beta,
+            "validation_seed": validation.seed,
+        },
     )
 
 
@@ -277,5 +409,6 @@ __all__ = [
     "Measurement",
     "QuantumBackendUnavailable",
     "SIMULATOR_BACKENDS",
+    "optimize_maxcut_candidate",
     "run_maxcut_candidate",
 ]

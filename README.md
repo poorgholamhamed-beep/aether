@@ -19,9 +19,9 @@ every finished experiment produces an immutable, hashed evidence record.
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
-| **7 — Learning advisor** | In progress. Historical-average and offline contextual-bandit candidates use synthetic-only data and held-out evaluation; no live experiment integration or model activation |
+| **7 — Learning advisor and monitored execution** | In progress. Historical-average and offline contextual-bandit candidates use synthetic-only data; an opt-in bounded QAOA angle search now streams durable run progress. Larger held-out evaluation and model activation remain pending |
 
-310 tests cover the platform. In this sandbox, 213 pass and 97 skip: most require
+347 tests cover the platform. In this sandbox, 250 pass and 97 skip: most require
 PostgreSQL, and six require the `aether-sandbox:latest` image. Before Phase 7, the
 PostgreSQL 16 baseline was 285 passed and six sandbox-container tests skipped; with
 the image available, all 291 Phase 0–6 tests passed (no xfail markers remain). The
@@ -36,9 +36,8 @@ The advisor recommends candidate settings only; it does not create quality,
 cost, or runtime evidence, edit constraints, approve experiments, or queue
 quantum jobs. The initial implementation ranks historically observed configurations
 by mean reward and resolves ties deterministically from the supplied seed. Its
-action space is limited to `depth`, `shots`, and the already-supported Aer backend;
-optimizer and initial-parameter strategies remain unsupported until the execution
-runner implements them. Advisor features are numeric and allow-listed so names,
+recommendation action space remains limited to `depth`, `shots`, and the already-supported Aer backend;
+it does not select optimizer strategies. Advisor features are numeric and allow-listed so names,
 notes, source code, and other free text cannot enter advisor features. A synthetic
 data worker now generates seeded MaxCut samples over four supported QAOA settings,
 stores a versioned reward-policy description, and hashes the canonical dataset.
@@ -50,6 +49,81 @@ these metrics are not quality/cost/runtime evidence. A performance-gate pass sti
 leaves the candidate inactive: model registry, full
 regression gate, and administrative approval are not implemented. The decision
 engine remains unchanged and the sole experiment approval authority.
+
+### Live QAOA monitor and bounded search
+
+Quantum runs may opt in to `candidate.optimizer` with
+`{"algorithm":"coordinate_pattern_search_v1","max_evaluations":8,"initial_step":0.25}`.
+The total evaluation cap is 3–12 circuit evaluations, **including** a fresh,
+independently seeded final validation. Search requires `depth >= 1` and at most
+4,096 shots per evaluation. Missing `candidate.optimizer` preserves the fixed
+angle schedule and one-circuit behavior. Cost/runtime estimates supplied per
+circuit are multiplied by the configured cap before the unchanged deterministic
+decision gate; this feature does not approve or activate a candidate.
+
+The monitor uses the existing PostgreSQL and Redis services—no new broker or
+tracking service. Every full evaluation snapshot (expected cut, optional ratio to
+an exact positive baseline, shots, and complete gamma/beta vectors) is committed to
+the append-only `optimizer_run_events` table before best-effort publish to the
+existing Redis Pub/Sub channel. Each circuit first commits an `evaluation_started`
+reservation. Reservations count against the configured 3–12 evaluation cap across
+worker retries, so retries cannot exceed the approved cost estimate. Per-job
+sequence numbers and per-attempt idempotency keys support ordering and safe retries.
+Full vectors are retained for exact run reproduction; no pruning or snapshot
+sampling is currently applied. Retries append a new attempt. The browser keeps 500
+live metric points and 100 live angle snapshots. It accumulates older pages on demand
+up to 500 additional chart points and 100 additional angle snapshots. The chart
+window is capped at 1,000 points and angle history at 200 snapshots.
+
+Each WebSocket event uses the versioned `1.0` envelope below. Fields not applicable
+to a given event are `null`. `evaluation_started` reserves an ordinal before the
+circuit runs; `evaluation` events carry full angle vectors for exact reproduction.
+
+```json
+{
+  "version": "1.0",
+  "run_id": "<quantum-job-id>",
+  "sequence": 12,
+  "event_type": "evaluation",
+  "evaluation": 4,
+  "expected_cut": 3.25,
+  "approximation_ratio": 0.81,
+  "shots": 1024,
+  "gamma": [0.42, 1.12],
+  "beta": [0.19, 0.61],
+  "timestamp": "2026-12-16T00:00:00+00:00",
+  "status": "RUNNING"
+}
+```
+
+Routes (under the configured API prefix, `/api/v1` by default):
+
+- `POST /experiments/{experiment_id}/jobs/{job_id}/stream-ticket` issues a
+  60-second, job-scoped ticket for a researcher-or-higher role.
+- `GET /experiments/{experiment_id}/jobs/{job_id}/events?after_sequence=0&limit=100`
+  returns durable history; page size is capped at 500, with older pages selected
+  using `before_sequence`.
+- `WS /ws/jobs/{job_id}` accepts an initial JSON message
+  `{"type":"auth","ticket":"…","last_sequence":0}`. The server rechecks the
+  active user, tenant, experiment, and quantum job, subscribes before replay, and
+  closes on terminal status or client disconnect. Clients reconnect with their
+  last sequence; duplicate events are ignored and gaps are recovered from Postgres.
+  When an experiment has multiple quantum jobs, the UI defaults to the newest run
+  and provides a selector. Switching runs closes the previous stream and clears its
+  client-side chart state. Older pages accumulate on demand until exhausted or the
+  bounded history window is full.
+
+The static monitor uses Plotly 2.35.2 from a pinned CDN URL, so interactive charts
+need browser network access; without the CDN, angle data, event state, and status
+still work but charts are unavailable. To see live updates, run the existing Compose stack (which
+already includes Postgres, Redis, and the RQ worker) or configure the standalone
+backend with `RUN_JOBS_INLINE=false`, a reachable Redis instance, and a running
+`python -m app.worker`. Inline mode is the default and blocks the submit response
+until completion, so it cannot provide a live stream during execution. Apply
+Alembic migrations through `0004_optimizer_run_events` before deploying the new
+backend. A production reverse proxy must permit WebSocket upgrades. Publisher logs
+record job/event/sequence metadata; Redis fan-out failures are logged while the
+already-committed durable event remains available for replay.
 
 Run the generator and trainer from `backend/`:
 
@@ -81,19 +155,21 @@ aether/
 │   ├── test-report.md            # independent validation report
 │   ├── validation.md             # the three MVP gates and their tests
 │   └── local-postgres.md         # local setup and the defects it exposed
-├── frontend/index.html           # single file, no build step
+├── frontend/index.html           # static UI; no build step
+├── frontend/optimizer-monitor.js  # bounded monitor state and event validation
 └── backend/
-    ├── alembic/versions/0001_initial.py   # schema, RLS, immutability triggers
+    ├── alembic/versions/0001_initial.py   # initial schema, RLS, immutability triggers
+    ├── alembic/versions/0004_optimizer_run_events.py # durable optimizer stream
     ├── app/
-    │   ├── api/          # auth, experiments, evidence, settings, deps
+    │   ├── api/          # auth, experiments, evidence, settings, optimizer stream, deps
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
     │   ├── models/       # SQLAlchemy models for every entity in PROJECT.md §8
     │   ├── schemas/      # Pydantic request/response models
     │   ├── seed/         # the shared documentation corpus
-    │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, sandbox
+    │   ├── services/     # decision_engine, evidence, advisor, baseline, retrieval, assistant, quantum, optimizer events, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 310 tests: unit, integration, isolation, validation, sandbox
+    └── tests/            # 347 tests: unit, integration, isolation, validation, sandbox
 ```
 
 ## Run it
@@ -109,8 +185,12 @@ docker compose up --build     # migrates, then serves http://localhost:8000/docs
 
 ```sh
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 213 passed, 97 skipped
+# Linux/macOS: .venv/bin/python -m pip install -r backend/requirements-dev.txt
+# Windows:     .venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
+cd backend
+# Linux/macOS: ../.venv/bin/python -m pytest tests -o addopts="" -q
+# Windows:     ..\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q
+# Current sandbox result: 250 passed, 97 skipped
 ```
 
 ### Sandbox image (artifact execution)
@@ -134,7 +214,7 @@ The isolation tests only mean something against a real database with RLS applied
 
 ```sh
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 285 passed, 6 skipped
+cd backend && ../.venv/bin/python -m pytest tests -o addopts="" -q   # use ../.venv/Scripts/python.exe on Windows
 ```
 
 ## The contract in one screen

@@ -143,3 +143,45 @@ def test_estimates_keep_their_provenance():
     assert evaluation.quality is not None
     assert evaluation.quality.provenance.value == "estimated"
     assert evaluation.quality.ci95 == (0.99, 1.01)
+
+
+def test_optimizer_multiplies_per_evaluation_cost_and_runtime_before_gating():
+    problem = triangle()
+    problem["instance_hash"] = instance_hash(problem)
+    spec = {
+        "problem": problem,
+        "candidate": {
+            "qubits": 3, "depth": 1, "shots": 100,
+            "optimizer": {"algorithm": "coordinate_pattern_search_v1", "max_evaluations": 4},
+            "cost_estimate": {"value": 0.1, "provenance": "estimated", "ci95": [0.08, 0.12]},
+            "runtime_estimate": {"value": 2.0, "provenance": "estimated", "ci95": [1.5, 2.5]},
+            "cost_pessimistic": 0.15,
+            "runtime_pessimistic": 3.0,
+        },
+    }
+    evaluation = build_evaluation(spec, exact_maxcut(problem))
+    assert evaluation.cost.value == pytest.approx(0.4)
+    assert evaluation.cost.ci95 == pytest.approx((0.32, 0.48))
+    assert evaluation.runtime.value == pytest.approx(8.0)
+    assert evaluation.runtime.ci95 == pytest.approx((6.0, 10.0))
+    assert evaluation.cost_pessimistic == pytest.approx(0.6)
+    assert evaluation.runtime_pessimistic == pytest.approx(12.0)
+
+
+@pytest.mark.parametrize("optimizer", [{}, {"algorithm": "coordinate_pattern_search_v1"}])
+def test_optimizer_default_evaluation_cap_scales_estimates(optimizer):
+    problem = triangle()
+    problem["instance_hash"] = instance_hash(problem)
+    spec = {
+        "problem": problem,
+        "candidate": {
+            "optimizer": optimizer,
+            "cost_estimate": {"value": 0.1, "provenance": "estimated"},
+            "runtime_estimate": {"value": 2.0, "provenance": "estimated"},
+        },
+    }
+
+    evaluation = build_evaluation(spec, exact_maxcut(problem))
+
+    assert evaluation.cost.value == pytest.approx(0.8)
+    assert evaluation.runtime.value == pytest.approx(16.0)

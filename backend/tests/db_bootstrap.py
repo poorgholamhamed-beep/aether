@@ -16,6 +16,7 @@ TENANT_SCOPED = (
     "code_artifacts",
     "experiments",
     "jobs",
+    "optimizer_run_events",
     "decisions",
     "evidence_records",
     "policies",
