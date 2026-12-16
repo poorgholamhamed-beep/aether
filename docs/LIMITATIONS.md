@@ -59,11 +59,15 @@ Remaining constraints:
 
 ## 3. The assistant has never been run against a real language model
 
-- With no `LLM_API_KEY`, answers are quotations from the corpus. Grounded and
-  cited, but not explanatory.
-- The model path (`answer_with_model`) is exercised only against a stub client in
-  the tests. It has not been run against OpenAI, Anthropic, or any provider, so
-  its prompt, its token cost and its real-world citation behaviour are unverified.
+- Provider calls require both `LLM_API_KEY` and explicit per-tenant consent. The
+  consent flag defaults to false (including for existing tenants after migration);
+  only a tenant admin or owner can change it, and changes are audited. Without
+  consent, answers use the extractive, cited path even when a global key exists.
+- An opted-in provider request contains the user's question and passages retrieved
+  for that tenant. The model path (`answer_with_model`) is exercised only against
+  stub clients in tests. It has not been run against OpenAI, Anthropic, or any
+  provider, so prompt quality, token cost and real-world citation behaviour remain
+  unverified.
 - The rule that uncited sentences are dropped is tested; whether a real model
   produces good *cited* sentences at all is not.
 
@@ -96,9 +100,12 @@ the policy is in place so it can be added safely. The isolation is covered by
   silently simulated (`app/services/quantum.py`), but no hardware adapter exists.
 - The noise model is declared and fixed (`READOUT_ERROR = 0.02`, per-gate error
   rates registered explicitly). It is not calibrated from a device.
-- Jobs run inline by default (`run_jobs_inline = True`). The Redis/RQ path exists
-  in `app/worker.py` but has not been run under load, and Redis is not installed
-  on the development machine.
+- Jobs run inline by default (`run_jobs_inline = True`); Docker Compose enables
+  queue mode and starts the RQ worker. The queued optimizer stream and reconnect
+  gate is `backend/scripts/compose_queue_stream_smoke.py`. It has not been run in
+  this sandbox because Docker is unavailable; the PostgreSQL-backed Pub/Sub-loss
+  test also remains unrun without `AETHER_TEST_DATABASE_URL`. Neither Compose
+  delivery nor production-load behavior has been service-validated here.
 
 ## 7. The decision engine's quality gate can be unreachable
 
@@ -120,14 +127,18 @@ get from "new experiment" to "approved" without writing a number by hand.
 
 ## 9. Tenancy has known, deliberate gaps
 
-- Login resolves a user by email across tenants. A user may exist in more than
-  one tenant; with a single match this is unambiguous, with two it is not.
-  Because login runs before a tenant is known, it uses the narrow
+- Login resolves candidates by email across tenants. If the same active password
+  matches multiple tenant accounts, login returns a generic 409 without issuing a
+  token; one unique active match can still log in. Because login runs before a
+  tenant is known, it uses the narrow
   `auth_lookup_user_candidates` `SECURITY DEFINER` function rather than widening
   the `users` policy; the function is revoked from PUBLIC and granted only to
   `aether_app`.
-- The JWT secret in the development environment is a placeholder. The test suite
-  warns that it is below 32 bytes.
+- Production startup rejects JWT secrets shorter than 32 UTF-8 bytes and the
+  built-in development placeholder. Development/test environments may still use
+  short test values; those are not acceptable production secrets. Production
+  deployments must provide a distinct random value (for example, generated with
+  `openssl rand -hex 32`) through their secret manager.
 - A password was printed into a chat transcript during development and should be
   rotated.
 

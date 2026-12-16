@@ -117,11 +117,20 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)) -> Tok
     ).mappings().all()
 
     # Compare against every candidate so timing does not reveal which accounts exist.
+    # Never let query order choose a tenant when credentials match multiple accounts.
     matched = None
+    match_count = 0
     for candidate in candidates:
         password_ok = verify_password(payload.password, candidate["hashed_password"])
         if password_ok and candidate["is_active"]:
             matched = candidate
+            match_count += 1
+
+    if match_count > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="unable to authenticate with these credentials",
+        )
 
     if matched is None:
         raise HTTPException(

@@ -13,6 +13,7 @@ from app.api.optimizer_stream import _check_ws_ticket
 from app.core.config import settings
 from app.schemas import ExperimentSpec
 import jwt
+from tests.conftest import requires_db
 
 
 def valid_event():
@@ -186,3 +187,75 @@ def test_history_returns_nearest_older_page_in_chronological_order(monkeypatch):
     assert result["events"] == [{"sequence": 9}, {"sequence": 10}]
     assert result["next_before_sequence"] == 9
     assert "DESC" in str(session.statements[2])
+
+
+@requires_db
+def test_event_remains_in_history_when_redis_pubsub_is_unavailable(
+    client, register, monkeypatch
+):
+    """The publisher commits to PostgreSQL before best-effort Redis fan-out."""
+    from app import worker
+    from app.api import experiments
+    from app.core.security import decode_token
+
+    account = register()
+    monkeypatch.setattr(experiments.settings, "run_jobs_inline", False)
+    monkeypatch.setattr(worker, "enqueue", lambda *_args, **_kwargs: "compose-test-rq-id")
+    specification = {
+        "problem": {
+            "problem_class": "maxcut",
+            "n_nodes": 5,
+            "edges": [[0, 1, 1.0], [1, 2, 1.0], [2, 3, 1.0], [3, 4, 1.0], [4, 0, 1.0]],
+        },
+        "candidate": {
+            "qubits": 5,
+            "depth": 2,
+            "shots": 512,
+            "backend": "aer_simulator",
+            "seed": 11,
+            "optimizer": {
+                "algorithm": "coordinate_pattern_search_v1",
+                "max_evaluations": 4,
+                "initial_step": 0.25,
+            },
+            "cost_estimate": {"value": 0.0, "provenance": "estimated"},
+            "runtime_estimate": {"value": 0.5, "provenance": "estimated"},
+            "quality_estimate": {
+                "value": 1.02,
+                "provenance": "estimated",
+                "ci95": [1.01, 1.03],
+            },
+        },
+    }
+    headers = account["headers"]
+    created = client.post(
+        "/api/v1/experiments",
+        json={"name": "redis-loss-event-persistence", "specification": specification},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    experiment_id = created.json()["id"]
+    submitted = client.post(
+        f"/api/v1/experiments/{experiment_id}/submit", headers=headers
+    )
+    assert submitted.status_code == 200, submitted.text
+    job_id = submitted.json()["job_id"]
+    assert job_id is not None
+    tenant_id = decode_token(account["tokens"]["access_token"])["tenant_id"]
+
+    class RedisUnavailable:
+        def publish(self, *_args, **_kwargs):
+            raise ConnectionError("simulated Redis Pub/Sub outage")
+
+    publisher = OptimizerEventPublisher(
+        job_id, experiment_id, tenant_id, redis_client=RedisUnavailable()
+    )
+    event = publisher.publish("run_started", status="RUNNING")
+    assert event["sequence"] == 1
+
+    history = client.get(
+        f"/api/v1/experiments/{experiment_id}/jobs/{job_id}/events?after_sequence=0",
+        headers=headers,
+    )
+    assert history.status_code == 200, history.text
+    assert history.json()["events"] == [event]

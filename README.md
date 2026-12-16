@@ -21,10 +21,10 @@ every finished experiment produces an immutable, hashed evidence record.
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 | **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate, and regression checks pass. The multi-seed evaluation is implemented but has not been run; the candidate remains inactive pending that evaluation and administrative approval |
 
-The current backend suite reports 285 passed and 107 skipped in this sandbox. Most
-skips require PostgreSQL; six require the `aether-sandbox:latest` image. PostgreSQL
-and Docker integration checks are configured in GitHub Actions but have not run for
-this worktree. The frontend suite reports 10 passed. `docs/test-report.md` is an
+The latest backend unit-mode run on the P1 branch reports **295 passed, 115 skipped**
+(410 collected). Most skips require PostgreSQL; six require the `aether-sandbox:latest`
+image. PostgreSQL and Docker integration checks have not run for this worktree. The
+frontend suite reports 10 passed. `docs/test-report.md` is an
 independent validation report over the scientific contract and the technical
 surface. See `docs/validation.md` for what each gate covers and
 `docs/LIMITATIONS.md` for what the system deliberately does not do.
@@ -51,8 +51,19 @@ approval-boundary regression checks pass. The candidate remains inactive. The
 predeclared multi-seed matrix and administrative approval are still outstanding.
 The decision engine remains unchanged and the sole
 experiment approval authority. See
-[the held-out evaluation record](docs/held-out-evaluation.md) for seeds,
-hashes, split sizes, and aggregate metrics.
+[the held-out evaluation record](docs/held-out-evaluation.md) for seeds, hashes,
+split sizes, and aggregate metrics.
+
+### External assistant-provider consent
+
+When `LLM_API_KEY` is configured, assistant questions and tenant-scoped retrieved
+passages are still sent to the external provider only after that tenant explicitly
+opts in. Consent is tenant-scoped, defaults to off (including for existing tenants
+after migration), and can be viewed at `GET /api/v1/assistant/provider-consent` or
+changed by an admin/owner with `PUT /api/v1/assistant/provider-consent` and
+`{"enabled":true|false}`. Changes are audited. Without consent, the assistant
+continues with its extractive, cited fallback; a global API key does not override
+the tenant's choice.
 
 The multi-seed command writes an offline report and never activates a candidate:
 
@@ -131,7 +142,7 @@ already includes Postgres, Redis, and the RQ worker) or configure the standalone
 backend with `RUN_JOBS_INLINE=false`, a reachable Redis instance, and a running
 `python -m app.worker`. Inline mode is the default and blocks the submit response
 until completion, so it cannot provide a live stream during execution. Apply
-Alembic migrations through `0006_scientific_pilot` before deploying the new
+Alembic migrations through `0007_tenant_llm_consent` before deploying the new
 backend. A production reverse proxy must permit WebSocket upgrades. Publisher logs
 record job/event/sequence metadata; Redis fan-out failures are logged while the
 already-committed durable event remains available for replay.
@@ -173,6 +184,7 @@ aether/
     ├── alembic/versions/0004_optimizer_run_events.py # durable optimizer stream
     ├── alembic/versions/0005_p2_integrity.py # tenant integrity, uniqueness and refresh rotation
     ├── alembic/versions/0006_scientific_pilot.py # bounded opt-in pilot provenance
+    ├── alembic/versions/0007_tenant_llm_consent.py # tenant opt-in for external assistant processing
     ├── app/
     │   ├── api/          # auth, experiments, evidence, settings, optimizer stream, deps
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
@@ -203,7 +215,7 @@ python -m venv .venv
 cd backend
 # Linux/macOS: ../.venv/bin/python -m pytest tests -o addopts="" -q
 # Windows:     ..\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q
-# Current sandbox result: 285 passed, 107 skipped (PostgreSQL/Docker-dependent tests)
+# Latest P1 branch result: 295 passed, 115 skipped (PostgreSQL/Docker-dependent tests)
 ```
 
 From the repository root, run `node --test frontend/*.test.js` for monitor and
@@ -286,8 +298,9 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
   §1.
 - **Queued worker behavior has not been service-validated for this change.** Compose
   starts `app/worker.py` with `RUN_JOBS_INLINE=false`, while standalone settings
-  default to inline mode. Confirm pickup, durable event replay, and Redis-loss
-  behavior in the PostgreSQL/Redis-backed Compose environment before relying on it.
+  default to inline mode. The reproducible queued-stream/reconnect check is
+  `backend/scripts/compose_queue_stream_smoke.py`; confirm pickup and replay in
+  Compose, and run the PostgreSQL-backed Redis-loss test, before relying on it.
 - **Pilot execution is opt-in and simulator-only.** `POST /api/v1/experiments/{id}/pilot`
   is bounded to 2–16 nodes, depth 1–4, and 32–1,024 shots. It records pilot provenance
   separately, persists a typed estimate for normal submit-time decision evaluation,
@@ -297,9 +310,9 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
 - **pgvector is not installed** on the local PostgreSQL, so the RAG table falls
   back to a `TEXT` embedding column and retrieval is lexical (BM25) rather than
   vector. `docker compose` uses the `pgvector/pgvector:pg16` image, which has it.
-- **The assistant runs without a language model** unless `LLM_API_KEY` is set.
-  Without it, answers are quotations from the corpus — grounded and cited, but not
-  explanatory.
+- **The assistant uses a language model only when `LLM_API_KEY` is set and that
+  tenant has explicitly opted in.** Otherwise it returns extractive, cited
+  answers; real-provider behavior remains unvalidated.
 - **The compose stack is a local development setup.** It has been verified end
   to end on Docker Desktop 29.10.1 (`docs/docker.md`), including the
   `sandbox-runner` sidecar, but it publishes development ports, uses development

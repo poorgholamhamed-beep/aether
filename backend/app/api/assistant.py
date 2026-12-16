@@ -15,10 +15,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import Principal, require_researcher
+from app.api.deps import Principal, require_admin, require_researcher
 from app.core.config import settings
 from app.core.database import bind_tenant, get_session
-from app.models import AuditLog, CodeArtifact, Conversation, Message
+from app.models import AuditLog, CodeArtifact, Conversation, Message, Tenant
 from app.services.assistant import answer as build_answer
 from app.services.retrieval import Passage, retrieve
 from app.services.sandbox import SandboxUnavailable, execute_python
@@ -67,6 +67,14 @@ class MessageOut(BaseModel):
 
 class AskRequest(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
+
+
+class ProviderConsentUpdate(BaseModel):
+    enabled: bool
+
+
+class ProviderConsentOut(BaseModel):
+    enabled: bool
 
 
 class AskResponse(BaseModel):
@@ -176,9 +184,57 @@ def _model_client():
     return client
 
 
+def _consented_model_client(session: Session, tenant_id: uuid.UUID):
+    """Return a provider client only after an explicit tenant opt-in."""
+    consent = session.execute(
+        select(Tenant.llm_provider_consent).where(Tenant.id == tenant_id)
+    ).scalar_one_or_none()
+    if consent is not True:
+        return None
+    return _model_client()
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
+
+
+@router.get("/provider-consent", response_model=ProviderConsentOut)
+def get_provider_consent(
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> ProviderConsentOut:
+    bind_tenant(session, principal.tenant_id)
+    consent = session.execute(
+        select(Tenant.llm_provider_consent).where(Tenant.id == principal.tenant_id)
+    ).scalar_one_or_none()
+    return ProviderConsentOut(enabled=consent is True)
+
+
+@router.put("/provider-consent", response_model=ProviderConsentOut)
+def update_provider_consent(
+    payload: ProviderConsentUpdate,
+    principal: Principal = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> ProviderConsentOut:
+    """Allow only this tenant's admin/owner to opt into external processing."""
+    bind_tenant(session, principal.tenant_id)
+    tenant = session.execute(
+        select(Tenant).where(Tenant.id == principal.tenant_id)
+    ).scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tenant not found")
+    tenant.llm_provider_consent = payload.enabled
+    session.add(AuditLog(
+        tenant_id=principal.tenant_id,
+        user_id=principal.user_id,
+        action="assistant.provider_consent",
+        target=str(principal.tenant_id),
+        detail={"enabled": payload.enabled},
+    ))
+    session.commit()
+    bind_tenant(session, principal.tenant_id)
+    return ProviderConsentOut(enabled=tenant.llm_provider_consent)
 
 
 @router.post("/conversations", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
@@ -265,7 +321,10 @@ def post_message(
     passages: list[Passage] = retrieve(
         session, principal.tenant_id, payload.content, limit=6
     )
-    result = build_answer(payload.content, passages, client=_model_client())
+    result = build_answer(
+        payload.content, passages,
+        client=_consented_model_client(session, principal.tenant_id),
+    )
 
     user_row = Message(
         conversation_id=conversation.id,

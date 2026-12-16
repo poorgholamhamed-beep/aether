@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    DEVELOPMENT_JWT_SECRET: ClassVar[str] = "dev-only-insecure-secret-change-me"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
@@ -33,7 +36,7 @@ class Settings(BaseSettings):
 
     # --- auth ------------------------------------------------------------ #
     jwt_secret: str = Field(
-        default="dev-only-insecure-secret-change-me",
+        default=DEVELOPMENT_JWT_SECRET,
         description="HS256 signing key. Must be set in production.",
     )
     jwt_algorithm: str = "HS256"
@@ -65,6 +68,17 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() in {"production", "prod"}
+
+    @model_validator(mode="after")
+    def validate_jwt_secret(self) -> Settings:
+        if self.is_production:
+            if len(self.jwt_secret.encode("utf-8")) < 32:
+                raise ValueError("production JWT_SECRET must be at least 32 bytes")
+            if self.jwt_secret == self.DEVELOPMENT_JWT_SECRET:
+                raise ValueError(
+                    "production JWT_SECRET must not use the development placeholder"
+                )
+        return self
 
 
 @lru_cache

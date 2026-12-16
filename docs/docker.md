@@ -60,6 +60,29 @@ worker sitting beside the API would otherwise never receive anything — the
 default (`run_jobs_inline = true`) executes jobs inside the API process so the
 stack also works with no Redis at all.
 
+### Queued optimizer stream verification
+
+With the Compose stack running and migrations complete, run this from `backend/`:
+
+```bash
+python scripts/compose_queue_stream_smoke.py
+```
+
+The smoke check registers a disposable tenant, submits an approved optimizer job,
+uses the scoped stream-ticket endpoint, disconnects and reconnects the WebSocket,
+and compares the replayed sequence with the durable event-history endpoint. It
+requires a successful terminal job and contiguous event sequence. It exercises the
+public API against the Compose backend, which is configured as the non-owner
+`aether_app` role; it does not use a database-owner connection.
+
+The companion database integration test
+`pytest tests/test_optimizer_events.py::test_event_remains_in_history_when_redis_pubsub_is_unavailable`
+simulates a Pub/Sub outage after an optimizer event is committed and verifies that
+the event remains readable from PostgreSQL. Inspect the worker and backend logs
+after either check with `docker compose logs --no-color --tail=200 worker backend`.
+The smoke script and outage test must be run in a service-backed environment before
+claiming this P1 gate verified; they were not executed in the development sandbox.
+
 ## Caveats
 
 - Docker Desktop needs ~3.3 GB free on `C:`. The first attempt failed with

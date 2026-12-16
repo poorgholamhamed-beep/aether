@@ -7,11 +7,19 @@
 
 Aether has an experiment lifecycle, a deterministic decision gate, evidence manifests, a sandbox, an offline advisor, and live QAOA monitoring. The monitor uses PostgreSQL for durable events and Redis Pub/Sub for live fan-out.
 
-The latest backend run reported 285 passed and 107 skipped tests. PostgreSQL-dependent tests and six Docker-image tests were skipped because those services were unavailable. The frontend suite reported 10 passed. YAML parsing and static Compose runner-network assertions passed; GitHub Actions, Docker Compose, and PostgreSQL integration have not run for this worktree.
+The latest backend unit-mode run on branch `fix/p1-safety-and-delivery` reported 295 passed and 115 skipped tests (410 collected). The skips include PostgreSQL-dependent tests and six Docker-image tests. Docker Compose and PostgreSQL integration have not run for this worktree; the frontend suite reported 10 passed on the preceding review.
 
 The advisor’s latest completed synthetic evaluation used 120 unique MaxCut graphs, 480 action samples, and a 90/30 train/holdout split. Its contextual policy cleared the performance gate on that held-out split. The regression suite passes. A five-dataset-seed by three-split-seed evaluation is implemented but has not been run. The candidate remains inactive, and administrative approval is required. Synthetic reward does not establish measured quality, cost, runtime, or quantum advantage.
 
 ## P1 — address before relying on affected paths
+
+**Implementation status on `fix/p1-safety-and-delivery`:** items 1–3 have
+implementation and regression tests. Item 3's unit tests passed in the latest run;
+items 1–2 and the database-backed Redis-outage test were skipped because
+`AETHER_TEST_DATABASE_URL` is unset. For item 4, a public-API Compose smoke script
+and a database-backed Pub/Sub-outage regression test have been added, but neither
+has been run: Docker is unavailable in the current sandbox. Do not treat items 1,
+2, or 4 as verified until their service-backed gates pass.
 
 ### 1. Control external disclosure of tenant evidence
 
