@@ -3,28 +3,31 @@
 No live Redis required. Every test either:
   - stubs the Redis/RQ layer with a fake, or
   - uses the DB-backed integration harness with RUN_JOBS_INLINE=False and
-    a fake Queue that executes the job synchronously in-process.
+    a fake Queue whose captured callable is invoked in-process (not over Redis).
 
 Coverage:
   1. enqueue() pushes job_id + tenant_id as positional args and records rq_job_id
-  2. enqueue() handles Redis being unreachable without raising (soft failure)
+  2. enqueue() surfaces Redis errors to the API boundary
   3. execute_quantum_job() binds the right tenant before reading the job row
   4. execute_quantum_job() raises when the job does not exist for that tenant
   5. execute_quantum_job() calls run_quantum_job with the correct session + job_id
-  6. Queue-mode submit returns HTTP 200, detail contains "queued", job stays QUEUED
-  7. Queue-mode submit degrades gracefully when Redis is unreachable (no 500)
-  8. Queue-mode submit end-to-end: fake worker executes the job, evidence finalized
-  9. Worker does not run a job queued for another tenant (RLS enforced)
- 10. main() connects to Redis and starts a Worker (import-time smoke check)
+  6. duplicate dispatch reuses an active RQ job
+  7. Queue-mode submit returns HTTP 200 and the database job stays QUEUED
+  8. Redis outage is explicit and the approved job remains retryable
+  9. fake-queue dispatch invokes the worker entry point and finalizes evidence
+ 10. main() connects to Redis and starts a Worker
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from rq.exceptions import NoSuchJobError
+from rq.job import JobStatus as RQJobStatus
 
 from tests.conftest import requires_db
 
@@ -41,16 +44,26 @@ def _make_fake_rq_job(rq_id: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(id=rq_id or f"rq-{uuid.uuid4().hex[:8]}")
 
 
+def _fake_quantum_job(job_id: uuid.UUID, tenant_id: uuid.UUID) -> MagicMock:
+    job = MagicMock()
+    job.id = job_id
+    job.tenant_id = tenant_id
+    job.type = "quantum"
+    job.status = "QUEUED"
+    job.rq_job_id = None
+    return job
+
+
 # ---------------------------------------------------------------------------
 # 1. enqueue() pushes correct args and records rq_job_id
 # ---------------------------------------------------------------------------
 
-def test_enqueue_pushes_job_id_and_tenant_id_as_string_args(monkeypatch):
+def test_enqueue_pushes_job_id_and_tenant_id_as_string_args():
     from app import worker
 
     job_id = uuid.uuid4()
     tenant_id = uuid.uuid4()
-    rq_id = f"rq-{uuid.uuid4().hex[:8]}"
+    rq_id = f"aether-quantum-{job_id.hex}"
 
     fake_rq_job = _make_fake_rq_job(rq_id)
     fake_queue = MagicMock()
@@ -59,13 +72,13 @@ def test_enqueue_pushes_job_id_and_tenant_id_as_string_args(monkeypatch):
     with patch("app.worker.Queue", return_value=fake_queue):
         with patch("app.worker.SessionLocal") as fake_session_cls:
             fake_session = MagicMock()
-            fake_job = MagicMock()
-            fake_job.type = "quantum"
+            fake_job = _fake_quantum_job(job_id, tenant_id)
             fake_session.get.return_value = fake_job
             fake_session_cls.return_value = fake_session
 
             with patch("app.worker.bind_tenant"):
-                returned = worker.enqueue(_make_fake_redis(), job_id, tenant_id)
+                with patch("app.worker.RQJob.fetch", side_effect=NoSuchJobError("missing")):
+                    returned = worker.enqueue(_make_fake_redis(), job_id, tenant_id)
 
     fake_queue.enqueue.assert_called_once()
     args = fake_queue.enqueue.call_args
@@ -73,6 +86,7 @@ def test_enqueue_pushes_job_id_and_tenant_id_as_string_args(monkeypatch):
     assert args[0][1] == str(job_id)
     assert args[0][2] == str(tenant_id)
     assert args[1]["job_timeout"] == 600
+    assert args[1]["job_id"] == f"aether-quantum-{job_id.hex}"
     assert returned == rq_id
     assert fake_job.rq_job_id == rq_id
 
@@ -82,18 +96,22 @@ def test_enqueue_records_rq_id_on_job_row(monkeypatch):
 
     job_id = uuid.uuid4()
     tenant_id = uuid.uuid4()
-    rq_id = "rq-abc123"
+    rq_id = f"aether-quantum-{job_id.hex}"
 
-    with patch("app.worker.Queue") as fake_queue_cls:
-        fake_queue_cls.return_value.enqueue.return_value = _make_fake_rq_job(rq_id)
-        with patch("app.worker.SessionLocal") as fake_session_cls:
-            fake_session = MagicMock()
-            fake_job = MagicMock()
-            fake_job.type = "quantum"
-            fake_session.get.return_value = fake_job
-            fake_session_cls.return_value = fake_session
+    with patch("app.worker.SessionLocal") as fake_session_cls:
+        fake_session = MagicMock()
+        fake_job = _fake_quantum_job(job_id, tenant_id)
+        fake_session.get.return_value = fake_job
+        fake_session_cls.return_value = fake_session
+        with patch("app.worker.Queue") as fake_queue_cls:
+            def assert_dispatch_id_precommitted(*args, **kwargs):
+                assert fake_session.commit.call_count == 1
+                return _make_fake_rq_job(rq_id)
+
+            fake_queue_cls.return_value.enqueue.side_effect = assert_dispatch_id_precommitted
             with patch("app.worker.bind_tenant"):
-                worker.enqueue(_make_fake_redis(), job_id, tenant_id)
+                with patch("app.worker.RQJob.fetch", side_effect=NoSuchJobError("missing")):
+                    worker.enqueue(_make_fake_redis(), job_id, tenant_id)
 
     assert fake_job.rq_job_id == rq_id
     fake_session.commit.assert_called_once()
@@ -106,21 +124,22 @@ def test_enqueue_does_not_record_rq_id_for_non_quantum_job():
     tenant_id = uuid.uuid4()
 
     with patch("app.worker.Queue") as fake_queue_cls:
-        fake_queue_cls.return_value.enqueue.return_value = _make_fake_rq_job()
         with patch("app.worker.SessionLocal") as fake_session_cls:
             fake_session = MagicMock()
-            fake_job = MagicMock()
-            fake_job.type = "classical"  # wrong type
+            fake_job = _fake_quantum_job(job_id, tenant_id)
+            fake_job.type = "classical"
             fake_session.get.return_value = fake_job
             fake_session_cls.return_value = fake_session
             with patch("app.worker.bind_tenant"):
-                worker.enqueue(_make_fake_redis(), job_id, tenant_id)
+                with pytest.raises(RuntimeError, match="not a quantum job"):
+                    worker.enqueue(_make_fake_redis(), job_id, tenant_id)
 
+    fake_queue_cls.assert_not_called()
     fake_session.commit.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# 2. enqueue() soft-fails when Redis is unreachable
+# 2. enqueue() propagates Redis failures to the API boundary
 # ---------------------------------------------------------------------------
 
 def test_enqueue_propagates_redis_error_to_caller():
@@ -128,10 +147,69 @@ def test_enqueue_propagates_redis_error_to_caller():
     from app import worker
 
     bad_redis = MagicMock()
-    with patch("app.worker.Queue") as fake_queue_cls:
-        fake_queue_cls.return_value.enqueue.side_effect = ConnectionError("unreachable")
-        with pytest.raises(ConnectionError, match="unreachable"):
-            worker.enqueue(bad_redis, uuid.uuid4(), uuid.uuid4())
+    job_id, tenant_id = uuid.uuid4(), uuid.uuid4()
+    with patch("app.worker.SessionLocal") as fake_session_cls:
+        fake_session = MagicMock()
+        fake_job = _fake_quantum_job(job_id, tenant_id)
+        fake_session.get.return_value = fake_job
+        fake_session_cls.return_value = fake_session
+        with patch("app.worker.bind_tenant"):
+            with patch("app.worker.Queue") as fake_queue_cls:
+                fake_queue_cls.return_value.enqueue.side_effect = ConnectionError("unreachable")
+                with patch("app.worker.RQJob.fetch", side_effect=NoSuchJobError("missing")):
+                    with pytest.raises(ConnectionError, match="unreachable"):
+                        worker.enqueue(bad_redis, job_id, tenant_id)
+
+    assert fake_session.commit.call_count == 1
+    assert fake_job.rq_job_id == f"aether-quantum-{job_id.hex}"
+
+
+def test_enqueue_reuses_active_rq_job_instead_of_creating_a_duplicate():
+    from app import worker
+
+    job_id, tenant_id = uuid.uuid4(), uuid.uuid4()
+    rq_id = f"aether-quantum-{job_id.hex}"
+    existing = SimpleNamespace(
+        args=(str(job_id), str(tenant_id)),
+        get_status=lambda refresh=True: RQJobStatus.QUEUED,
+    )
+    with patch("app.worker.SessionLocal") as fake_session_cls:
+        session = MagicMock()
+        job = _fake_quantum_job(job_id, tenant_id)
+        session.get.return_value = job
+        fake_session_cls.return_value = session
+        with patch("app.worker.bind_tenant"):
+            with patch("app.worker.RQJob.fetch", return_value=existing):
+                with patch("app.worker.Queue") as fake_queue_cls:
+                    returned = worker.enqueue(_make_fake_redis(), job_id, tenant_id)
+
+    assert returned == rq_id
+    fake_queue_cls.return_value.enqueue.assert_not_called()
+    assert job.rq_job_id == rq_id
+    session.commit.assert_called_once()
+
+
+def test_enqueue_refuses_to_repeat_a_terminal_rq_job():
+    from app import worker
+
+    job_id, tenant_id = uuid.uuid4(), uuid.uuid4()
+    rq_id = f"aether-quantum-{job_id.hex}"
+    job = _fake_quantum_job(job_id, tenant_id)
+    existing = SimpleNamespace(
+        args=(str(job_id), str(tenant_id)),
+        get_status=lambda refresh=True: RQJobStatus.FINISHED,
+    )
+    with patch("app.worker.SessionLocal") as fake_session_cls:
+        fake_session_cls.return_value.get.return_value = job
+        with patch("app.worker.bind_tenant"):
+            with patch("app.worker.RQJob.fetch", return_value=existing):
+                with patch("app.worker.Queue") as fake_queue_cls:
+                    with pytest.raises(RuntimeError, match="manual reconciliation"):
+                        worker.enqueue(_make_fake_redis(), job_id, tenant_id)
+
+    fake_queue_cls.return_value.enqueue.assert_not_called()
+    fake_session_cls.return_value.commit.assert_called_once()
+    assert job.rq_job_id == rq_id
 
 
 # ---------------------------------------------------------------------------
@@ -220,19 +298,15 @@ def test_execute_quantum_job_always_closes_session():
 # 6–7. Queue-mode submit via the API (DB required)
 # ---------------------------------------------------------------------------
 
-pytestmark_db = requires_db
-
-
 @pytest.fixture
-def queue_mode_app():
+def queue_mode_app(monkeypatch):
     """A fresh app instance with RUN_JOBS_INLINE=False."""
-    import os
     if not os.environ.get("AETHER_TEST_DATABASE_URL"):
         pytest.skip("set AETHER_TEST_DATABASE_URL to run integration tests")
 
-    os.environ["DATABASE_URL"] = os.environ["AETHER_TEST_DATABASE_URL"]
-    os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production")
-    os.environ["RUN_JOBS_INLINE"] = "false"
+    monkeypatch.setenv("DATABASE_URL", os.environ["AETHER_TEST_DATABASE_URL"])
+    monkeypatch.setenv("JWT_SECRET", os.environ.get("JWT_SECRET", "test-secret-not-for-production"))
+    monkeypatch.setenv("RUN_JOBS_INLINE", "false")
 
     from sqlalchemy import create_engine
     from app.models import Base
@@ -254,23 +328,26 @@ def queue_mode_app():
     apply_constraints(engine)
 
     import app.core.database as db_module
-    db_module.engine.dispose()
+    previous_engine = db_module.engine
+    previous_bind = db_module.SessionLocal.kw["bind"]
     db_module.engine = create_engine(db_url, future=True)
     db_module.SessionLocal.configure(bind=db_module.engine)
 
     # Re-import settings with inline disabled
     import app.core.config as cfg_module
-    cfg_module.settings.run_jobs_inline = False
+    monkeypatch.setattr(cfg_module.settings, "run_jobs_inline", False)
 
     from app.main import create_app
     created = create_app()
 
     yield created
 
-    cfg_module.settings.run_jobs_inline = True  # restore
     with engine.begin() as conn:
         Base.metadata.drop_all(conn)
     engine.dispose()
+    db_module.engine.dispose()
+    db_module.engine = previous_engine
+    db_module.SessionLocal.configure(bind=previous_bind)
 
 
 @pytest.fixture
@@ -280,7 +357,7 @@ def queue_client(queue_mode_app):
         yield c
 
 
-def _register_and_submit(client, *, approved: bool = True) -> dict:
+def _register_and_submit(client) -> dict:
     """Register, create an experiment, submit it, return the response body."""
     email = f"worker-{uuid.uuid4().hex[:10]}@example.com"
     reg = client.post(
@@ -308,12 +385,6 @@ def _register_and_submit(client, *, approved: bool = True) -> dict:
             "quality_estimate": {"value": 1.02, "provenance": "estimated", "ci95": [1.01, 1.03]},
         },
     }
-    if not approved:
-        # Remove estimates so the engine returns INCONCLUSIVE — no quantum job queued.
-        spec["candidate"].pop("quality_estimate", None)
-        spec["candidate"].pop("cost_estimate", None)
-        spec["candidate"].pop("runtime_estimate", None)
-
     created = client.post(
         "/api/v1/experiments",
         json={"name": "worker-queue-test", "specification": spec},
@@ -326,15 +397,14 @@ def _register_and_submit(client, *, approved: bool = True) -> dict:
         headers=headers,
     )
     return {"body": submitted.json(), "status_code": submitted.status_code,
-            "headers": headers, "experiment_id": created.json()["id"]}
+            "headers": headers, "experiment_id": created.json()["id"],
+            "job_id": submitted.json().get("job_id")}
 
 
 @requires_db
 def test_queue_mode_submit_returns_queued_detail_and_job_stays_queued(queue_client):
     """With RUN_JOBS_INLINE=False, submit should return 'queued' and not run the job."""
-    fake_rq_id = f"rq-{uuid.uuid4().hex[:8]}"
-
-    # enqueue is imported locally inside the else-branch; patch at the source.
+    fake_rq_id = "test-rq-id"
     with patch("app.worker.enqueue", return_value=fake_rq_id):
         with patch("redis.Redis"):
             result = _register_and_submit(queue_client)
@@ -342,11 +412,14 @@ def test_queue_mode_submit_returns_queued_detail_and_job_stays_queued(queue_clie
     assert result["status_code"] == 200, result["body"]
     body = result["body"]
     assert body["job_id"] is not None
-    # Job must still be QUEUED — the worker has not run it.
-    assert body["status"] in ("DECIDED", "QUEUED"), (
-        f"expected experiment in DECIDED/QUEUED, got {body['status']}"
-    )
+    assert body["status"] == "DECIDED"  # experiment status, not the Job status
     assert "queued" in body["detail"].lower()
+    jobs = queue_client.get(
+        f"/api/v1/experiments/{result['experiment_id']}/jobs", headers=result["headers"]
+    )
+    assert jobs.status_code == 200, jobs.text
+    quantum_job = next(row for row in jobs.json() if row["id"] == body["job_id"])
+    assert quantum_job["status"] == "QUEUED"
 
 
 @requires_db
@@ -359,8 +432,41 @@ def test_queue_mode_submit_degrades_gracefully_when_redis_unreachable(queue_clie
     assert result["status_code"] == 200, result["body"]
     body = result["body"]
     assert body["job_id"] is not None
-    # The API logs a warning and continues; the detail must mention 'queued'.
-    assert "queued" in body["detail"].lower()
+    assert "delivery unconfirmed" in body["detail"].lower()
+    jobs = queue_client.get(
+        f"/api/v1/experiments/{result['experiment_id']}/jobs", headers=result["headers"]
+    )
+    assert jobs.status_code == 200, jobs.text
+    quantum_job = next(row for row in jobs.json() if row["id"] == body["job_id"])
+    assert quantum_job["status"] == "QUEUED"
+
+
+@requires_db
+def test_queue_mode_can_retry_dispatch_after_redis_recovers(queue_client):
+    with patch("app.worker.enqueue", side_effect=ConnectionError("no redis")):
+        with patch("redis.Redis"):
+            submitted = _register_and_submit(queue_client)
+
+    assert submitted["job_id"]
+    retry_path = (
+        f"/api/v1/experiments/{submitted['experiment_id']}/jobs/"
+        f"{submitted['job_id']}/retry"
+    )
+    retry_rq_id = f"aether-quantum-{uuid.UUID(submitted['job_id']).hex}"
+    with patch("app.worker.enqueue", return_value=retry_rq_id) as mock_enqueue:
+        with patch("app.api.experiments.Redis") as redis_cls:
+            retried = queue_client.post(retry_path, headers=submitted["headers"])
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["job_id"] == submitted["job_id"]
+    assert "delivery confirmed" in retried.json()["detail"].lower()
+    mock_enqueue.assert_called_once()
+    jobs = queue_client.get(
+        f"/api/v1/experiments/{submitted['experiment_id']}/jobs",
+        headers=submitted["headers"],
+    )
+    quantum_job = next(row for row in jobs.json() if row["id"] == submitted["job_id"])
+    assert quantum_job["status"] == "QUEUED"
 
 
 # ---------------------------------------------------------------------------
@@ -377,24 +483,29 @@ def test_queue_mode_end_to_end_job_executes_and_finalizes(queue_client):
     """
     captured: dict = {}
 
-    def fake_enqueue(redis, job_id, tenant_id):
-        captured["job_id"] = job_id
-        captured["tenant_id"] = tenant_id
-        return f"rq-{uuid.uuid4().hex[:8]}"
+    def capture_enqueue(function, *args, **kwargs):
+        captured.update(function=function, args=args, kwargs=kwargs)
+        return _make_fake_rq_job(kwargs["job_id"])
 
-    with patch("app.worker.enqueue", side_effect=fake_enqueue):
-        with patch("redis.Redis"):
-            result = _register_and_submit(queue_client)
+    fake_redis = MagicMock(name="FakeRedis")
+    fake_queue = MagicMock()
+    fake_queue.enqueue.side_effect = capture_enqueue
+    with patch("app.api.experiments.Redis") as redis_cls:
+        redis_cls.from_url.return_value = fake_redis
+        with patch("app.worker.Queue", return_value=fake_queue):
+            with patch("app.worker.RQJob.fetch", side_effect=NoSuchJobError("missing")):
+                result = _register_and_submit(queue_client)
 
     assert result["status_code"] == 200, result["body"]
-    assert "job_id" in captured, "enqueue was not called — job may not have been approved"
+    assert captured["args"][0] == result["job_id"]
+    uuid.UUID(captured["args"][1])
+    assert captured["kwargs"]["job_id"] == f"aether-quantum-{uuid.UUID(result['job_id']).hex}"
+    assert captured["kwargs"]["job_timeout"] == 600
 
-    # Now execute the job as the worker would, using the captured job_id/tenant_id.
-    # Patch Redis publish: no live Redis in test environment; the publisher already
-    # soft-fails, but the connection attempt adds latency and noise to the output.
-    from app.worker import execute_quantum_job
+    # The fake queue captures the exact callable and serialized positional args.
+    # Invoke that payload in-process; this still does not exercise Redis transport.
     with patch("app.services.optimizer_events.Redis"):
-        worker_result = execute_quantum_job(str(captured["job_id"]), str(captured["tenant_id"]))
+        worker_result = captured["function"](*captured["args"])
     assert worker_result is not None
 
     # Verify the experiment ended up FINALIZED.
@@ -419,35 +530,18 @@ def test_queue_mode_end_to_end_job_executes_and_finalizes(queue_client):
     assert record["status"] == "FINALIZED"
     assert record["content_hash"] is not None
 
-
-# ---------------------------------------------------------------------------
-# 9. Worker does not leak jobs across tenants (RLS enforced in worker session)
-# ---------------------------------------------------------------------------
-
-@requires_db
-def test_worker_cannot_run_a_job_belonging_to_another_tenant(queue_client):
-    """
-    The worker's tenant isolation is enforced by RLS on the app role in production.
-    In the test environment SessionLocal connects as the superuser (which bypasses
-    RLS), so we verify the contract at the design level instead:
-      - execute_quantum_job receives (job_id, tenant_id) as explicit string args
-      - The worker binds that tenant_id before reading the job row
-      - A wrong tenant_id finds no row under the app role (covered by test_rls.py)
-
-    Here we confirm that execute_quantum_job raises when the job simply does not
-    exist — the same error a wrong tenant would see under the app role.
-    """
-    nonexistent_job_id = uuid.uuid4()
-    nonexistent_tenant_id = uuid.uuid4()
-
-    with patch("app.services.optimizer_events.Redis"):
-        with pytest.raises(RuntimeError, match="does not exist"):
-            from app.worker import execute_quantum_job
-            execute_quantum_job(str(nonexistent_job_id), str(nonexistent_tenant_id))
+    retry_path = (
+        f"/api/v1/experiments/{result['experiment_id']}/jobs/"
+        f"{result['job_id']}/retry"
+    )
+    with patch("app.worker.enqueue") as mock_enqueue:
+        retry = queue_client.post(retry_path, headers=result["headers"])
+    assert retry.status_code == 409
+    mock_enqueue.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# 10. main() import-time smoke check
+# 10. main() starts a worker with the configured Redis connection
 # ---------------------------------------------------------------------------
 
 def test_worker_main_uses_redis_url_from_settings():
@@ -455,8 +549,11 @@ def test_worker_main_uses_redis_url_from_settings():
     from app import worker
 
     with patch("app.worker.Redis") as mock_redis_cls:
-        mock_redis_cls.from_url.return_value = MagicMock()
-        with patch("app.worker.Queue"):
+        fake_redis = MagicMock()
+        mock_redis_cls.from_url.return_value = fake_redis
+        with patch("app.worker.Queue") as mock_queue_cls:
+            fake_queue = MagicMock()
+            mock_queue_cls.return_value = fake_queue
             with patch("app.worker.Worker") as mock_worker_cls:
                 mock_worker_cls.return_value.work.side_effect = KeyboardInterrupt
                 try:
@@ -465,3 +562,6 @@ def test_worker_main_uses_redis_url_from_settings():
                     pass
 
     mock_redis_cls.from_url.assert_called_once_with(worker.settings.redis_url)
+    mock_queue_cls.assert_called_once_with(worker.QUEUE_NAME, connection=fake_redis)
+    mock_worker_cls.assert_called_once_with([fake_queue], connection=fake_redis)
+    mock_worker_cls.return_value.work.assert_called_once()

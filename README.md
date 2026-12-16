@@ -22,9 +22,11 @@ every finished experiment produces an immutable, hashed evidence record.
 | **6b — `audit_log` RLS** | Done. Migration 0002 enables RLS + FORCE on `audit_log`, adds per-tenant SELECT and INSERT policies; migration 0003 adds `auth_lookup_user_candidates` SECURITY DEFINER function so login works under FORCE RLS; 8 new tests in `test_rls.py` |
 | **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate; its candidate remains inactive pending regression review and administrative approval |
 
-348 tests cover the platform. Without a database, 251 pass and 97 skip; against
-PostgreSQL 16, 333 pass and 6 skip (sandbox-container tests require the
-`aether-sandbox:latest` Docker image). No xfail markers remain.
+The latest backend unit-mode run at this revision was **262 passed, 118 skipped**
+(380 collected). Skips include PostgreSQL integration tests, which require
+`AETHER_TEST_DATABASE_URL`, and sandbox-container tests, which require the
+`aether-sandbox:latest` image. No xfail markers remain; run the suite with the
+services available before treating the integration gates as passed.
 `docs/test-report.md` is an independent validation report over the scientific
 contract and the technical surface. See `docs/validation.md` for what each gate
 covers and `docs/LIMITATIONS.md` for what the system deliberately does not do.
@@ -148,7 +150,7 @@ aether/
     │   ├── services/     # decision_engine, evidence, advisor, optimizer_events, baseline, retrieval, assistant, quantum, sandbox
     │   └── workers/      # quantum job worker, synthetic data generator and offline advisor trainer
     ├── sandbox/Dockerfile # disposable Python + Qiskit execution image
-    └── tests/            # 377 tests: unit, integration, isolation, validation, sandbox, advisor, optimizer-db, worker
+    └── tests/            # unit, integration, isolation, validation, sandbox, advisor, optimizer-db, worker
 ```
 
 ## Run it
@@ -160,12 +162,12 @@ cp .env.example .env          # set JWT_SECRET
 docker compose up --build     # migrates, then serves http://localhost:8000/docs
 ```
 
-### Locally (unit tests only, no database needed)
+### Locally (unit tests; database-backed tests skip without PostgreSQL)
 
 ```sh
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt   # Windows
-cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q   # 251 passed, 97 skipped
+cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q
 ```
 
 ### Sandbox image (artifact execution)
@@ -189,6 +191,17 @@ The isolation tests only mean something against a real database with RLS applied
 export AETHER_TEST_DATABASE_URL=postgresql+psycopg://postgres:aether_dev_pg@localhost:5433/aether_test
 cd backend && ../.venv/Scripts/python.exe -m pytest tests -o addopts="" -q
 ```
+
+In queue mode, an approved job is committed before Redis dispatch. If delivery
+cannot be confirmed, the response says so and the job remains `QUEUED`; after the
+queue is available, a researcher can retry the same job with
+`POST /api/v1/experiments/{experiment_id}/jobs/{job_id}/retry`. The endpoint is
+tenant-scoped and only dispatches the original job while it is still queued and
+backed by its persisted `APPROVED` decision. The stable RQ ID is committed before
+contacting Redis, and a Redis lock makes concurrent retries reuse an active queue
+item rather than creating another execution—even if the first delivery's
+acknowledgement was lost. A terminal RQ item paired with a still-queued Aether row
+is reported for manual reconciliation rather than automatically run again.
 
 ## The contract in one screen
 

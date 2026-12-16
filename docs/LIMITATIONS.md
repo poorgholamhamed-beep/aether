@@ -96,14 +96,28 @@ the policy is in place so it can be added safely. The isolation is covered by
   silently simulated (`app/services/quantum.py`), but no hardware adapter exists.
 - The noise model is declared and fixed (`READOUT_ERROR = 0.02`, per-gate error
   rates registered explicitly). It is not calibrated from a device.
-- Jobs run inline by default (`run_jobs_inline = True`). The Redis/RQ worker path
-  is now fully tested: `enqueue()` pushes the correct args, records the RQ id on
-  the job row, and soft-fails when Redis is unreachable; `execute_quantum_job()`
-  binds the tenant before reading the job row; queue-mode submit returns HTTP 200
-  with a "queued" detail and leaves the job `QUEUED`; a fake end-to-end run
-  confirms the worker executes the job and finalizes evidence. The worker has
-  not been run under load against a production Redis instance. Redis is not
-  installed on the development machine; use `docker compose up` for the full stack.
+- Jobs run inline by default (`run_jobs_inline = True`); Docker Compose sets queue
+  mode and starts the RQ worker. `enqueue()` first commits the stable RQ dispatch
+  ID, then contacts Redis. If that database write or Redis dispatch fails, the API
+  logs the failure and reports delivery as unconfirmed. The approved job and
+  decision remain durable, and a researcher can
+  retry the *same* still-queued job with
+  `POST /api/v1/experiments/{experiment_id}/jobs/{job_id}/retry`. The endpoint
+  reuses the immutable persisted `APPROVED` decision; it cannot create a new
+  approval or bypass the runner's approval check. The persisted RQ ID plus a Redis
+  lock makes concurrent retries reuse an active queue item, including when Redis
+  accepted the first dispatch but its acknowledgement was lost. If RQ reports a terminal
+  item while the database still says `QUEUED`, the retry fails closed for manual
+  reconciliation rather than starting a duplicate run.
+- Worker unit tests cover tenant binding order, dispatch arguments, duplicate
+  active-job reuse and worker startup. PostgreSQL integration coverage now creates
+  a real approved job for one tenant and calls the worker using a non-owner,
+  `NOBYPASSRLS` role bound to a different tenant; RLS must hide the job before the
+  runner is reached. Queue-mode API and evidence tests use a fake queue and invoke
+  its captured callable in-process; they do **not** exercise Redis transport or a
+  continuously running consumer. Those database-backed tests require
+  `AETHER_TEST_DATABASE_URL`; live Redis delivery and production-load behavior
+  remain unverified here.
 
 ## 7. The decision engine's quality gate can be unreachable
 

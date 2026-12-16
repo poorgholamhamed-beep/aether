@@ -279,8 +279,8 @@ def submit_experiment(
             session.refresh(experiment)
         else:
             # Queue mode: the job row is already QUEUED and the worker will run it.
-            # If Redis is unreachable the job simply stays queued rather than the
-            # submission failing — the approval is durable, the delivery is not.
+            # If dispatch cannot be confirmed, the approval remains durable and
+            # the response points at the tenant-scoped retry endpoint below.
             try:
                 from app.worker import enqueue
 
@@ -288,7 +288,11 @@ def submit_experiment(
                 detail = "approved: quantum job queued"
             except Exception as exc:
                 logger.warning("could not enqueue job %s: %s", job_id, exc)
-                detail = "approved: quantum job queued (queue unreachable, not delivered)"
+                detail = (
+                    "approved: delivery unconfirmed; retry with POST "
+                    f"/api/v1/experiments/{experiment.id}/jobs/{job_id}/retry "
+                    "when the queue is available"
+                )
 
     return SubmitResponse(
         experiment_id=experiment.id,
@@ -339,3 +343,62 @@ def list_jobs(
         }
         for j in jobs
     ]
+
+
+@router.post("/{experiment_id}/jobs/{job_id}/retry", response_model=SubmitResponse)
+def retry_queued_job(
+    experiment_id: uuid.UUID,
+    job_id: uuid.UUID,
+    principal: Principal = Depends(require_researcher),
+    session: Session = Depends(get_session),
+) -> SubmitResponse:
+    """Retry delivery of the same approved job; never re-evaluate or re-approve it."""
+    bind_tenant(session, principal.tenant_id)
+    experiment = _get_owned(session, experiment_id, principal)
+    job = session.execute(
+        select(Job).where(
+            Job.id == job_id,
+            Job.experiment_id == experiment_id,
+            Job.tenant_id == principal.tenant_id,
+        )
+    ).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
+    if job.type != JobType.QUANTUM or job.status != JobStatus.QUEUED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="only a queued quantum job can be retried",
+        )
+    decision = session.get(Decision, job.approval_decision_id) if job.approval_decision_id else None
+    if decision is None or decision.outcome != Outcome.APPROVED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="the queued job has no persisted APPROVED decision",
+        )
+
+    session.add(
+        AuditLog(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            action="experiment.quantum_job.retry_dispatch",
+            target=str(job.id),
+            detail={"approval_decision_id": str(decision.id)},
+        )
+    )
+    session.commit()
+
+    try:
+        from app.worker import enqueue
+
+        enqueue(Redis.from_url(settings.redis_url), job.id, principal.tenant_id)
+        detail = "approved: queued job delivery confirmed"
+    except Exception as exc:
+        logger.warning("could not confirm dispatch for queued job %s: %s", job.id, exc)
+        detail = "approved: delivery remains unconfirmed; retry this endpoint when the queue is available"
+
+    return SubmitResponse(
+        experiment_id=experiment.id,
+        status=experiment.status,
+        job_id=job.id,
+        detail=detail,
+    )

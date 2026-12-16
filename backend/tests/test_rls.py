@@ -92,6 +92,48 @@ def app_role_engine(superuser_engine):
     engine.dispose()
 
 
+@pytest.fixture(scope="module")
+def worker_role_engine(superuser_engine):
+    """A worker-shaped role with only jobs SELECT and no RLS bypass privileges."""
+    role, password = "aether_worker_rls_test", "aether_worker_rls_test_pw"
+    with superuser_engine.begin() as conn:
+        conn.execute(
+            text(
+                f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+                        CREATE ROLE {role} LOGIN PASSWORD '{password}'
+                            NOSUPERUSER NOBYPASSRLS NOCREATEDB;
+                    END IF;
+                END
+                $$;
+                """
+            )
+        )
+        conn.execute(text(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role}"))
+        conn.execute(text(f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {role}"))
+        conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+        conn.execute(text(f"GRANT SELECT ON jobs TO {role}"))
+        role_flags = conn.execute(
+            text(
+                "SELECT r.rolsuper, r.rolbypassrls, "
+                "pg_get_userbyid(c.relowner) = :role AS owns_jobs "
+                "FROM pg_roles r CROSS JOIN pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE r.rolname = :role AND c.relname = 'jobs' AND n.nspname = 'public'"
+            ),
+            {"role": role},
+        ).one()
+        assert tuple(role_flags) == (False, False, False)
+
+    from sqlalchemy.engine import make_url
+
+    engine = create_engine(make_url(TEST_DATABASE_URL).set(username=role, password=password), future=True)
+    yield engine
+    engine.dispose()
+
+
 @pytest.fixture
 def two_tenants(superuser_engine):
     """Create two tenants with one experiment each, using the owner connection."""
@@ -290,6 +332,61 @@ def test_a_classical_job_needs_no_approval(superuser_engine, two_tenants):
                 "tid": two_tenants["tenants"]["a"],
             },
         )
+
+
+def test_worker_cannot_read_or_run_another_tenants_approved_job(
+    superuser_engine, worker_role_engine, two_tenants, monkeypatch
+):
+    """The worker's SELECT-only, non-owner session must rely on real RLS."""
+    job_id, decision_id = uuid.uuid4(), uuid.uuid4()
+    tenant_a = two_tenants["tenants"]["a"]
+    tenant_b = two_tenants["tenants"]["b"]
+    with superuser_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO decisions (id, experiment_id, tenant_id, outcome, reason_codes, "
+                "findings, policy_version, detail) VALUES (:id, :eid, :tid, 'APPROVED', "
+                "'[]'::jsonb, '[]'::jsonb, '1.0', '{}'::jsonb)"
+            ),
+            {
+                "id": decision_id,
+                "eid": two_tenants["experiments"]["a"],
+                "tid": tenant_a,
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO jobs (id, experiment_id, tenant_id, type, status, configuration, "
+                "approval_decision_id) VALUES (:id, :eid, :tid, 'quantum', 'QUEUED', "
+                "'{}'::jsonb, :decision_id)"
+            ),
+            {
+                "id": job_id,
+                "eid": two_tenants["experiments"]["a"],
+                "tid": tenant_a,
+                "decision_id": decision_id,
+            },
+        )
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app import worker
+
+    worker_sessions = sessionmaker(
+        bind=worker_role_engine, autoflush=False, expire_on_commit=False, future=True
+    )
+    monkeypatch.setattr(worker, "SessionLocal", worker_sessions)
+    run_called = False
+
+    def unexpected_run(*args, **kwargs):
+        nonlocal run_called
+        run_called = True
+        raise AssertionError("worker must not reach runner for a foreign-tenant job")
+
+    monkeypatch.setattr(worker, "run_quantum_job", unexpected_run)
+    with pytest.raises(RuntimeError, match="does not exist"):
+        worker.execute_quantum_job(str(job_id), str(tenant_b))
+    assert run_called is False
 
 
 # --------------------------------------------------------------------------- #
