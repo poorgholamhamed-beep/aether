@@ -1,0 +1,415 @@
+{
+  "format_version": 1,
+  "corpus": "backend/app/seed/docs_qiskit.py",
+  "corpus_passage_count": 13,
+  "corpus_sha256": "105c8a15f9ab46d4ad0fb80863706b693f774e091e696248030fa1bc31968613",
+  "benchmark_query_count": 20,
+  "benchmark_sha256": "28ff805ad7d7dd535924bcd7d5e84cf7d2caf7cd36ff6d57dd917446cdbff8d5",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+  "device": "cpu",
+  "normalization": "l2",
+  "fusion": {
+    "method": "reciprocal_rank_fusion",
+    "k": 60
+  },
+  "cutoff": 3,
+  "predeclared_gate": {
+    "minimum_hybrid_mrr_at_3_uplift_over_bm25": 0.05,
+    "hybrid_recall_at_3_must_not_regress": true
+  },
+  "metrics": {
+    "bm25": {
+      "recall_at_3": 0.8,
+      "mrr_at_3": 0.716667,
+      "ndcg_at_3": 0.738093
+    },
+    "vector": {
+      "recall_at_3": 1.0,
+      "mrr_at_3": 0.85,
+      "ndcg_at_3": 0.888093
+    },
+    "hybrid": {
+      "recall_at_3": 0.9,
+      "mrr_at_3": 0.783333,
+      "ndcg_at_3": 0.813093
+    }
+  },
+  "gate_passed": true,
+  "results": [
+    {
+      "query": "How do I make measurement results repeat across separate executions?",
+      "relevant_ordinal": 3,
+      "bm25_top3": [
+        12,
+        7,
+        5
+      ],
+      "vector_top3": [
+        3,
+        12,
+        9
+      ],
+      "hybrid_top3": [
+        12,
+        7,
+        5
+      ]
+    },
+    {
+      "query": "Which method accepts the program, shot count, and simulator random seed?",
+      "relevant_ordinal": 2,
+      "bm25_top3": [
+        3,
+        0,
+        9
+      ],
+      "vector_top3": [
+        3,
+        10,
+        2
+      ],
+      "hybrid_top3": [
+        3,
+        0,
+        2
+      ]
+    },
+    {
+      "query": "What object allocates the quantum and classical wires?",
+      "relevant_ordinal": 1,
+      "bm25_top3": [
+        1,
+        0,
+        11
+      ],
+      "vector_top3": [
+        1,
+        4,
+        0
+      ],
+      "hybrid_top3": [
+        1,
+        0,
+        11
+      ]
+    },
+    {
+      "query": "How does QAOA alternate the objective operation and mixing operation?",
+      "relevant_ordinal": 4,
+      "bm25_top3": [
+        5,
+        12,
+        4
+      ],
+      "vector_top3": [
+        4,
+        5,
+        9
+      ],
+      "hybrid_top3": [
+        5,
+        4,
+        12
+      ]
+    },
+    {
+      "query": "Are the algorithm parameters learned or kept to a fixed schedule?",
+      "relevant_ordinal": 5,
+      "bm25_top3": [
+        5
+      ],
+      "vector_top3": [
+        5,
+        3,
+        8
+      ],
+      "hybrid_top3": [
+        5,
+        3,
+        8
+      ]
+    },
+    {
+      "query": "What changes when Aer is configured with a physical error profile?",
+      "relevant_ordinal": 6,
+      "bm25_top3": [
+        6,
+        2
+      ],
+      "vector_top3": [
+        6,
+        2,
+        7
+      ],
+      "hybrid_top3": [
+        6,
+        2,
+        7
+      ]
+    },
+    {
+      "query": "Can simulator measurements be reported as data from actual quantum hardware?",
+      "relevant_ordinal": 7,
+      "bm25_top3": [
+        7,
+        0,
+        2
+      ],
+      "vector_top3": [
+        7,
+        2,
+        11
+      ],
+      "hybrid_top3": [
+        7,
+        2,
+        0
+      ]
+    },
+    {
+      "query": "What classical reference must a measured result be compared against?",
+      "relevant_ordinal": 9,
+      "bm25_top3": [
+        11,
+        9,
+        3
+      ],
+      "vector_top3": [
+        12,
+        11,
+        9
+      ],
+      "hybrid_top3": [
+        11,
+        12,
+        9
+      ]
+    },
+    {
+      "query": "How quickly does exhaustive graph partition search grow with vertices?",
+      "relevant_ordinal": 8,
+      "bm25_top3": [
+        8,
+        4
+      ],
+      "vector_top3": [
+        8,
+        4,
+        3
+      ],
+      "hybrid_top3": [
+        8,
+        4,
+        3
+      ]
+    },
+    {
+      "query": "Which uncertainty range should accompany sampled outcomes?",
+      "relevant_ordinal": 10,
+      "bm25_top3": [
+        11,
+        1,
+        5
+      ],
+      "vector_top3": [
+        10,
+        11,
+        9
+      ],
+      "hybrid_top3": [
+        11,
+        10,
+        5
+      ]
+    },
+    {
+      "query": "Can a sampled result outperform the true optimum and establish advantage?",
+      "relevant_ordinal": 11,
+      "bm25_top3": [
+        11,
+        9,
+        7
+      ],
+      "vector_top3": [
+        11,
+        10,
+        9
+      ],
+      "hybrid_top3": [
+        11,
+        9,
+        10
+      ]
+    },
+    {
+      "query": "What does provenance say about where each numerical result came from?",
+      "relevant_ordinal": 12,
+      "bm25_top3": [
+        12,
+        8,
+        2
+      ],
+      "vector_top3": [
+        12,
+        9,
+        11
+      ],
+      "hybrid_top3": [
+        12,
+        11,
+        2
+      ]
+    },
+    {
+      "query": "How is a quantum program executed and its measurement histogram retrieved?",
+      "relevant_ordinal": 2,
+      "bm25_top3": [
+        0,
+        12,
+        11
+      ],
+      "vector_top3": [
+        0,
+        2,
+        1
+      ],
+      "hybrid_top3": [
+        0,
+        11,
+        9
+      ]
+    },
+    {
+      "query": "What is the SDK object that stores gates before a backend runs them?",
+      "relevant_ordinal": 0,
+      "bm25_top3": [
+        0,
+        6,
+        3
+      ],
+      "vector_top3": [
+        0,
+        7,
+        1
+      ],
+      "hybrid_top3": [
+        0,
+        6,
+        3
+      ]
+    },
+    {
+      "query": "Why can two unseeded repetitions not serve as comparable evidence?",
+      "relevant_ordinal": 3,
+      "bm25_top3": [
+        3,
+        8,
+        4
+      ],
+      "vector_top3": [
+        12,
+        11,
+        3
+      ],
+      "hybrid_top3": [
+        3,
+        11,
+        10
+      ]
+    },
+    {
+      "query": "What information about gamma and beta settings should be reported?",
+      "relevant_ordinal": 5,
+      "bm25_top3": [
+        4,
+        5,
+        8
+      ],
+      "vector_top3": [
+        10,
+        5,
+        12
+      ],
+      "hybrid_top3": [
+        5,
+        4,
+        10
+      ]
+    },
+    {
+      "query": "How can I attach noise to the Aer simulator?",
+      "relevant_ordinal": 6,
+      "bm25_top3": [
+        6,
+        7,
+        2
+      ],
+      "vector_top3": [
+        6,
+        2,
+        7
+      ],
+      "hybrid_top3": [
+        6,
+        2,
+        7
+      ]
+    },
+    {
+      "query": "When does a confidence interval fail to show improvement over baseline?",
+      "relevant_ordinal": 10,
+      "bm25_top3": [
+        10,
+        11,
+        9
+      ],
+      "vector_top3": [
+        10,
+        11,
+        9
+      ],
+      "hybrid_top3": [
+        10,
+        11,
+        9
+      ]
+    },
+    {
+      "query": "What invalidates an apparent gain when comparing experiments?",
+      "relevant_ordinal": 9,
+      "bm25_top3": [
+        9
+      ],
+      "vector_top3": [
+        9,
+        11,
+        12
+      ],
+      "hybrid_top3": [
+        9,
+        11,
+        12
+      ]
+    },
+    {
+      "query": "How are graph vertex assignments enumerated for an exact MaxCut answer?",
+      "relevant_ordinal": 8,
+      "bm25_top3": [
+        8,
+        4,
+        11
+      ],
+      "vector_top3": [
+        8,
+        4,
+        5
+      ],
+      "hybrid_top3": [
+        8,
+        4,
+        11
+      ]
+    }
+  ]
+}

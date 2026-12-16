@@ -1,0 +1,4 @@
+# Optional local-only embedding path for retrieval evaluation and pgvector backfill.
+# Add the official PyTorch CPU wheel index when compiling/installing this lock.
+sentence-transformers==6.3.0
+torch==2.6.0+cpu

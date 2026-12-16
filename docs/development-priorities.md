@@ -7,7 +7,7 @@
 
 Aether has an experiment lifecycle, a deterministic decision gate, evidence manifests, a sandbox, an offline advisor, and live QAOA monitoring. The monitor uses PostgreSQL for durable events and Redis Pub/Sub for live fan-out.
 
-The latest backend unit-mode run on branch `fix/p1-safety-and-delivery` reported 295 passed and 115 skipped tests (410 collected). The skips include PostgreSQL-dependent tests and six Docker-image tests. Docker Compose and PostgreSQL integration have not run for this worktree; the frontend suite reported 10 passed on the preceding review.
+The latest backend unit-mode run on `feat/p3-vector-retrieval` reported 303 passed and 115 skipped tests (418 collected). The skips include PostgreSQL-dependent tests and six Docker-image tests. Docker Compose and PostgreSQL integration have not run for this worktree; the frontend suite reported 10 passed.
 
 The advisor’s latest completed synthetic evaluation used 120 unique MaxCut graphs, 480 action samples, and a 90/30 train/holdout split. Its contextual policy cleared the performance gate on that held-out split. The regression suite passes. A five-dataset-seed by three-split-seed evaluation is implemented but has not been run. The candidate remains inactive, and administrative approval is required. Synthetic reward does not establish measured quality, cost, runtime, or quantum advantage.
 
@@ -255,11 +255,17 @@ The detail page converts failed jobs, decision, evidence, and verification reque
 
 ### Complete retrieval with vector search
 
-**Attachment proposal 6 — new implementation; existing flag is unused.** The seeded corpus has 13 passages. Current retrieval is BM25. Vector schema support is conditional, but `use_vector_retrieval` is not used by the retrieval path.
+**Attachment proposal 6 — optional implementation and offline evaluation.** The seeded corpus has 13 passages. BM25 remains the default; vector schema support is conditional.
 
 **Suggested work:** Add curated ingestion, reproducible embedding generation and backfill, vector queries, lexical fallback, tenant scoping, and citation preservation as one evaluated feature. Do not treat the flag alone as implementation.
 
 **Done when:** A measured comparison shows retrieval improvement without citation, fallback, or tenant-isolation regressions.
+
+**P3 implementation status (16 December 2026):** `feat/p3-vector-retrieval` adds a lazy CPU-only local encoder pinned to `sentence-transformers/all-MiniLM-L6-v2` revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. The optional hashed dependency lock pins `sentence-transformers==6.3.0` and a CPU PyTorch wheel. Vector retrieval is behind `USE_VECTOR_RETRIEVAL=false`; missing vector support, unavailable cache, or an error falls back to BM25. Queries include shared and matching-tenant predicates. Only current embeddings with matching model, revision, and content fingerprint qualify. Reciprocal-rank fusion keeps source/version/ordinal citations. The separate backfill requires an owner/maintenance role and reads shared public documentation only.
+
+**Offline benchmark:** The pinned CPU evaluation embedded 13 seeded public Qiskit passages and 20 fixed labeled queries. BM25 scored MRR@3 `0.716667`, recall@3 `0.80`; vector-only scored MRR@3 `0.85`, recall@3 `1.00`; hybrid scored MRR@3 `0.783333`, recall@3 `0.90`. Hybrid uplift was `0.066666`, above the predeclared `0.05` gate, and hybrid recall did not regress. A second run with Hugging Face offline mode enabled produced a byte-identical report. Corpus/query hashes and query-level rankings are in `artifacts/retrieval-evaluation.json`.
+
+**Remaining release gates:** The benchmark is small and curated. It does not establish performance on tenant content or other corpora. The unit suite reports 303 passed and 115 skipped; six skips need the sandbox image and the others need PostgreSQL. This sandbox has no Docker or PostgreSQL service, so migration upgrade, pgvector query execution, RLS/tenant-isolation integration, and backfill have not run. Compose YAML parsed, but `docker compose config` and an image build were unavailable. Keep vector retrieval off until those service-backed checks and review pass. The advisor remains inactive; the suggestion API and candidate activation keep their existing evaluation, shadow-review, and explicit-approval prerequisites.
 
 ### Add the advisor suggestion API after shadow review
 

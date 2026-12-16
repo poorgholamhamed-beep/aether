@@ -14,15 +14,15 @@ every finished experiment produces an immutable, hashed evidence record.
 |---|---|
 | **0 — Decision & evidence contract** | Done. Design note, pure modules |
 | **1 — Foundation: auth, tenancy, schema** | Done and verified against PostgreSQL 16 |
-| **2 — AI assistant with RAG** | Done. BM25 retrieval over a seeded Qiskit corpus, answers that cite every claim and refuse when unsupported, conversation storage, versioned code artifacts |
+| **2 — AI assistant with RAG** | Done. BM25 retrieval over the seeded Qiskit corpus remains the default; optional pgvector retrieval is under P3 evaluation |
 | 3 — Controlled execution sandbox + Aer adapter | Done. Aer adapter and hardware-backend refusal, plus a container sandbox that runs Python artifacts with no network, read-only root, dropped capabilities, non-root user and resource limits; in Docker Compose the API delegates to an internal `sandbox-runner` sidecar and refuses with 503 when the runner, Docker or image is unavailable |
 | **4 — Experiment pipeline** | Done. submit → exact baseline → decision → approved quantum run → comparison, inline by default; the RQ path exists in `app/worker.py` |
 | **5 — Evidence finalization + UI** | Done. SHA-256 hash chain with `verify_record()`, single-file UI showing decisions, findings, comparison and the chain |
 | **6 — Validation** | Done. `tests/test_validation.py` asserts the three MVP gates as properties; limitations written up in `docs/LIMITATIONS.md` |
 | **7 — Learning advisor and monitored execution** | In progress. Live QAOA monitoring is complete. The 120-graph synthetic held-out evaluation passed its performance gate, and regression checks pass. The multi-seed evaluation is implemented but has not been run; the candidate remains inactive pending that evaluation and administrative approval |
 
-The latest backend unit-mode run on the P1 branch reports **295 passed, 115 skipped**
-(410 collected). Most skips require PostgreSQL; six require the `aether-sandbox:latest`
+The latest backend unit-mode run on the P3 branch reports **303 passed, 115 skipped**
+(418 collected). Most skips require PostgreSQL; six require the `aether-sandbox:latest`
 image. PostgreSQL and Docker integration checks have not run for this worktree. The
 frontend suite reports 10 passed. `docs/test-report.md` is an
 independent validation report over the scientific contract and the technical
@@ -64,6 +64,44 @@ changed by an admin/owner with `PUT /api/v1/assistant/provider-consent` and
 `{"enabled":true|false}`. Changes are audited. Without consent, the assistant
 continues with its extractive, cited fallback; a global API key does not override
 the tenant's choice.
+
+### Optional vector retrieval (disabled by default)
+
+The API keeps BM25 as its default. Vector retrieval requires an explicit optional
+build (`INSTALL_VECTOR_RETRIEVAL=true`) and runtime flag (`USE_VECTOR_RETRIEVAL=true`).
+The Compose defaults keep both off. When enabled, embeddings run on CPU using the
+pinned `sentence-transformers/all-MiniLM-L6-v2` revision. Runtime loads are cache-only;
+the API has a persistent Hugging Face cache, but does not download a model at startup.
+If pgvector is unavailable, model files are absent from the local cache, or
+embeddings are stale, the request logs a warning and falls back to BM25. Fused
+results retain the existing passage citation fields.
+
+Run the bounded, offline comparison from `backend/` after installing the locked
+optional extra. It uses only the 13 public seeded Qiskit passages and 20 fixed,
+curated query labels. It reads no tenant evidence, makes no API request, and does not
+load or activate the advisor. The predeclared acceptance gate requires hybrid MRR@3
+to exceed BM25 by at least 0.05 without reducing recall@3.
+The pinned CPU run passed: BM25 MRR@3 was 0.716667 with recall@3 of 0.80; hybrid
+MRR@3 was 0.783333 with recall@3 of 0.90. The hybrid uplift was 0.066666. The
+recorded query-level rankings, corpus/query hashes, and model revision are in
+[`artifacts/retrieval-evaluation.json`](artifacts/retrieval-evaluation.json). This
+small curated set is a gate check, not a production-quality claim.
+An offline-cache rerun with Hugging Face network access disabled produced a
+byte-identical report.
+
+```sh
+python -m pip install --require-hashes -r requirements.lock
+python -m pip install --require-hashes -r requirements-vector.lock
+python scripts/evaluate_retrieval.py --allow-download \
+  --output ../artifacts/retrieval-evaluation.json
+```
+
+The download flag is required only to fetch the immutable model revision. Omit it
+to require a previously cached model. Even a passing offline benchmark does not
+enable vector retrieval; pgvector/RLS integration tests and review remain required.
+The separate backfill command uses `AETHER_VECTOR_ADMIN_DATABASE_URL`, rejects the
+`aether_app` role, and updates shared public documentation only. Do not backfill or
+enable the runtime path until its database and review gates pass.
 
 The multi-seed command writes an offline report and never activates a candidate:
 
@@ -307,9 +345,11 @@ Local PostgreSQL setup and the defects the database run uncovered are documented
   and never queues a full run. PostgreSQL-backed persistence tests have not run here.
 - **The exact MaxCut solver is brute force** over 2^n assignments. Fine at n ≤ 16;
   it is not a general solver.
-- **pgvector is not installed** on the local PostgreSQL, so the RAG table falls
-  back to a `TEXT` embedding column and retrieval is lexical (BM25) rather than
-  vector. `docker compose` uses the `pgvector/pgvector:pg16` image, which has it.
+- **Vector retrieval remains disabled.** The normal unit-test run does not provide
+  PostgreSQL, and this P3 worktree could not run the Compose/database checks.
+  Compose uses `pgvector/pgvector:pg16`, but the vector migration, RLS-scoped query,
+  and shared-document backfill still need service-backed validation before enabling
+  `USE_VECTOR_RETRIEVAL`.
 - **The assistant uses a language model only when `LLM_API_KEY` is set and that
   tenant has explicitly opted in.** Otherwise it returns extractive, cited
   answers; real-provider behavior remains unvalidated.

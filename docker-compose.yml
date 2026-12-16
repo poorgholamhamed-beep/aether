@@ -65,7 +65,10 @@ services:
     # No published port: reachable only on the compose network.
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        INSTALL_VECTOR_RETRIEVAL: ${INSTALL_VECTOR_RETRIEVAL:-false}
     container_name: aether-backend
     environment:
       ENVIRONMENT: development
@@ -79,6 +82,10 @@ services:
       # execution is the default so the API also works with no Redis, but a
       # worker sitting beside it would then never receive anything.
       RUN_JOBS_INLINE: "false"
+      USE_VECTOR_RETRIEVAL: "${USE_VECTOR_RETRIEVAL:-false}"
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      EMBEDDING_REVISION: ${EMBEDDING_REVISION:-1110a243fdf4706b3f48f1d95db1a4f5529b4d41}
+      HF_HOME: /home/aether/.cache/huggingface
     ports:
       - "8000:8000"
     healthcheck:
@@ -98,6 +105,7 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     volumes:
       - ./backend:/app
+      - embedding-cache:/home/aether/.cache/huggingface
 
   worker:
     build: ./backend
@@ -122,6 +130,7 @@ services:
 
 volumes:
   pgdata:
+  embedding-cache:
 
 networks:
   app: {}

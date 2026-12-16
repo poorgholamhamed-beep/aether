@@ -50,8 +50,9 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     # Retrieval is lexical (BM25) by default: no model download, no embedding
     # drift, and a score that can be asserted in a test. The vector column and
-    # this model name are kept for a pgvector deployment.
+    # this pinned local model are kept for an explicitly enabled pgvector deployment.
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
     use_vector_retrieval: bool = False
 
     # --- sandbox --------------------------------------------------------- #

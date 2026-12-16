@@ -422,6 +422,10 @@ class DocumentationChunk(Base):
     # pgvector column; declared as a raw type so the model works before the
     # extension is installed in a scratch database.
     embedding: Mapped[Any] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    embedding_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_content_md5: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

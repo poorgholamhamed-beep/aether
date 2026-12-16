@@ -26,14 +26,19 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.lock ./
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+COPY requirements.lock requirements-vector.lock ./
+ARG INSTALL_VECTOR_RETRIEVAL=false
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
+    && if [ "$INSTALL_VECTOR_RETRIEVAL" = "true" ]; then \
+        pip install --no-cache-dir --require-hashes -r requirements-vector.lock; \
+    fi
 
 COPY . .
 
 # Never run as root.
 RUN useradd --create-home --uid 10001 aether \
-    && chown -R aether:aether /app
+    && mkdir -p /home/aether/.cache/huggingface \
+    && chown -R aether:aether /app /home/aether/.cache
 USER aether
 
 EXPOSE 8000

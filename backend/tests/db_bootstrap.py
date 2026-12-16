@@ -231,6 +231,10 @@ CREATE TABLE IF NOT EXISTS documentation_chunks (
     ordinal INTEGER NOT NULL DEFAULT 0,
     content TEXT NOT NULL,
     embedding vector(384),
+    embedding_model VARCHAR(200),
+    embedding_revision VARCHAR(64),
+    embedding_content_sha256 VARCHAR(64),
+    embedding_content_md5 VARCHAR(32),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 """
@@ -300,6 +304,10 @@ def apply_vector_schema(engine: Engine) -> None:
                         ordinal INTEGER NOT NULL DEFAULT 0,
                         content TEXT NOT NULL,
                         embedding TEXT,
+                        embedding_model VARCHAR(200),
+                        embedding_revision VARCHAR(64),
+                        embedding_content_sha256 VARCHAR(64),
+                        embedding_content_md5 VARCHAR(32),
                         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                     )
                     """

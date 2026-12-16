@@ -17,14 +17,19 @@ from __future__ import annotations
 
 import math
 import re
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models import DocumentationChunk, EvidenceRecord
+from app.services.embeddings import embed_texts
+
+logger = logging.getLogger("aether.retrieval")
 
 _TOKEN = re.compile(r"[a-z0-9_]+")
 
@@ -202,7 +207,108 @@ def load_corpus(session: Session, tenant_id) -> Corpus:
 
 
 def retrieve(session: Session, tenant_id, query: str, *, limit: int = 5) -> list[Passage]:
-    return load_corpus(session, tenant_id).search(query, limit=limit)
+    lexical = load_corpus(session, tenant_id).search(query, limit=max(limit * 4, 20))
+    if not settings.use_vector_retrieval:
+        return lexical[:limit]
+    try:
+        semantic = vector_search(session, tenant_id, query, limit=max(limit * 4, 20))
+    except Exception as exc:
+        # The flag is opt-in, but missing local model files, pgvector, or stale
+        # schema must still degrade safely to the already-tested lexical path.
+        logger.warning(
+            "optional vector retrieval unavailable; using BM25 fallback",
+            extra={"error_type": type(exc).__name__},
+        )
+        return lexical[:limit]
+    if not semantic:
+        return lexical[:limit]
+    return reciprocal_rank_fusion(lexical, semantic, limit=limit)
 
 
-__all__ = ["Corpus", "Passage", "load_corpus", "retrieve", "tokenize"]
+def vector_search(session: Session, tenant_id, query: str, *, limit: int = 5) -> list[Passage]:
+    """Search current shared/tenant documentation embeddings using pgvector.
+
+    The explicit tenant predicate supplements (never replaces) forced RLS. Only
+    rows embedded with this exact model revision and unchanged source text qualify.
+    Tenant evidence records remain in the BM25 list and are never sent outside the
+    process for embedding.
+    """
+    vector = embed_texts([query])[0]
+    vector_literal = "[" + ",".join(format(value, ".9g") for value in vector) + "]"
+    statement = text(
+        """
+        SELECT source, version, ordinal, content,
+               1.0 - (embedding <=> CAST(:embedding AS vector(384))) AS score
+        FROM documentation_chunks
+        WHERE (tenant_id IS NULL OR tenant_id = :tenant_id)
+          AND embedding IS NOT NULL
+          AND embedding_model = :model
+          AND embedding_revision = :revision
+          AND embedding_content_md5 = md5(content)
+        ORDER BY embedding <=> CAST(:embedding AS vector(384)), source, version, ordinal
+        LIMIT :limit
+        """
+    )
+    # Use a savepoint so a missing vector extension/schema can safely fall back
+    # without aborting the request's outer transaction or clearing its tenant.
+    with session.begin_nested():
+        rows = session.execute(
+            statement,
+            {
+                "embedding": vector_literal,
+                "tenant_id": tenant_id,
+                "model": settings.embedding_model,
+                "revision": settings.embedding_revision,
+                "limit": limit,
+            },
+        ).mappings().all()
+    return [
+        Passage(
+            source=row["source"],
+            version=row["version"],
+            ordinal=row["ordinal"],
+            content=row["content"],
+            score=float(row["score"]),
+            kind="documentation",
+        )
+        for row in rows
+    ]
+
+
+def reciprocal_rank_fusion(
+    lexical: Sequence[Passage], semantic: Sequence[Passage], *, limit: int, k: int = 60
+) -> list[Passage]:
+    """Fuse BM25 and vector ranks while retaining the original citable passage."""
+    by_key: dict[tuple[str, str, int, str], tuple[Passage, float]] = {}
+    for ranked in (lexical, semantic):
+        for rank, passage in enumerate(ranked, start=1):
+            key = (passage.source, passage.version, passage.ordinal, passage.kind)
+            previous = by_key.get(key)
+            by_key[key] = (passage, (previous[1] if previous else 0.0) + 1.0 / (k + rank))
+    ordered = sorted(
+        by_key.values(),
+        key=lambda item: (-item[1], item[0].source, item[0].version, item[0].ordinal),
+    )[:limit]
+    maximum = ordered[0][1] if ordered else 1.0
+    return [
+        Passage(
+            source=passage.source,
+            version=passage.version,
+            ordinal=passage.ordinal,
+            content=passage.content,
+            score=fused_score / maximum,
+            kind=passage.kind,
+        )
+        for passage, fused_score in ordered
+    ]
+
+
+__all__ = [
+    "Corpus",
+    "Passage",
+    "load_corpus",
+    "reciprocal_rank_fusion",
+    "retrieve",
+    "tokenize",
+    "vector_search",
+]
