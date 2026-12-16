@@ -28,6 +28,8 @@ frontend suite reports 10 passed. `docs/test-report.md` is an
 independent validation report over the scientific contract and the technical
 surface. See `docs/validation.md` for what each gate covers and
 `docs/LIMITATIONS.md` for what the system deliberately does not do.
+The audited development map is [docs/development-priorities.md](docs/development-priorities.md);
+it records branch status, evidence, and outstanding release gates.
 
 ### Phase 7 boundary
 
@@ -180,8 +182,8 @@ already includes Postgres, Redis, and the RQ worker) or configure the standalone
 backend with `RUN_JOBS_INLINE=false`, a reachable Redis instance, and a running
 `python -m app.worker`. Inline mode is the default and blocks the submit response
 until completion, so it cannot provide a live stream during execution. Apply
-Alembic migrations through `0007_tenant_llm_consent` before deploying the new
-backend. A production reverse proxy must permit WebSocket upgrades. Publisher logs
+Alembic migrations through `0008_document_embedding_provenance` before deploying
+the new backend. A production reverse proxy must permit WebSocket upgrades. Publisher logs
 record job/event/sequence metadata; Redis fan-out failures are logged while the
 already-committed durable event remains available for replay.
 
@@ -211,6 +213,7 @@ aether/
 ├── demo.py                       # end-to-end decision + evidence record
 ├── docs/
 │   ├── LIMITATIONS.md            # what this build does not do, and why
+│   ├── development-priorities.md # audited development map and release gates
 │   ├── docker.md                 # the container stack, and what it proved
 │   ├── test-report.md            # independent validation report
 │   ├── validation.md             # the three MVP gates and their tests
@@ -223,6 +226,7 @@ aether/
     ├── alembic/versions/0005_p2_integrity.py # tenant integrity, uniqueness and refresh rotation
     ├── alembic/versions/0006_scientific_pilot.py # bounded opt-in pilot provenance
     ├── alembic/versions/0007_tenant_llm_consent.py # tenant opt-in for external assistant processing
+    ├── alembic/versions/0008_document_embedding_provenance.py # optional retrieval provenance
     ├── app/
     │   ├── api/          # auth, experiments, evidence, settings, optimizer stream, deps
     │   ├── core/         # config, database (tenant session), security (JWT/bcrypt)
@@ -253,7 +257,7 @@ python -m venv .venv
 cd backend
 # Linux/macOS: ../.venv/bin/python -m pytest tests -o addopts="" -q
 # Windows:     ..\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q
-# Latest P1 branch result: 295 passed, 115 skipped (PostgreSQL/Docker-dependent tests)
+# Latest recorded P3 unit-mode result: 303 passed, 115 skipped (418 collected)
 ```
 
 From the repository root, run `node --test frontend/*.test.js` for monitor and
